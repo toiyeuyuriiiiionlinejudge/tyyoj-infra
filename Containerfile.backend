@@ -1,0 +1,15 @@
+FROM docker.io/library/rust:1-bookworm AS builder
+WORKDIR /app
+COPY tyyoj-shared/ ./tyyoj-shared/
+COPY tyyoj-backend/ ./tyyoj-backend/
+WORKDIR /app/tyyoj-backend
+RUN cargo build --release
+
+FROM docker.io/library/debian:13-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates curl && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=builder /app/tyyoj-backend/target/release/tyyoj-backend /usr/local/bin/tyyoj-backend
+COPY tyyoj-backend/migrations ./migrations
+COPY tyyoj-backend/assets ./assets
+EXPOSE 8000 9999
+CMD ["/usr/local/bin/tyyoj-backend"]

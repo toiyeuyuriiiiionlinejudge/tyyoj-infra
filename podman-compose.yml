@@ -1,0 +1,98 @@
+version: '3.8'
+
+# TYYOJ Podman Multi-Container Orchestration (Strictly Podman - Zero Docker)
+services:
+  postgres:
+    image: docker.io/library/postgres:17-alpine
+    container_name: tyyoj-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tyyoj
+      POSTGRES_USER: tyyoj
+      POSTGRES_PASSWORD: tyyoj_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data:Z
+
+  redis:
+    image: docker.io/library/redis:7.4-alpine
+    container_name: tyyoj-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data:Z
+
+  rabbitmq:
+    image: docker.io/library/rabbitmq:4.0-alpine
+    container_name: tyyoj-rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq:Z
+
+  tyyoj-backend:
+    build:
+      context: ../
+      dockerfile: tyyoj-infra/Containerfile.backend
+    container_name: tyyoj-backend
+    restart: unless-stopped
+    depends_on:
+      - postgres
+      - redis
+      - rabbitmq
+    environment:
+      TYYOJ_DATABASE_URL: postgres://tyyoj:tyyoj_dev_password@postgres:5432/tyyoj
+      TYYOJ_REDIS_URL: redis://redis:6379/0
+      TYYOJ_RABBITMQ_URL: amqp://rabbitmq:5672
+    ports:
+      - "8000:8000"
+      - "9999:9999"
+
+  tyyoj-realtime:
+    build:
+      context: ../tyyoj-realtime
+      dockerfile: ../tyyoj-infra/Containerfile.realtime
+    container_name: tyyoj-realtime
+    restart: unless-stopped
+    depends_on:
+      - redis
+    environment:
+      PORT: 3000
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "3000:3000"
+
+  tyyoj-media:
+    build:
+      context: ../tyyoj-media
+      dockerfile: ../tyyoj-infra/Containerfile.media
+    container_name: tyyoj-media
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+
+  nginx:
+    image: docker.io/library/nginx:1.27-alpine
+    container_name: tyyoj-nginx
+    restart: unless-stopped
+    depends_on:
+      - tyyoj-backend
+      - tyyoj-realtime
+      - tyyoj-media
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro,Z
+      - ../tyyoj-frontend/dist:/home/nomoka/projects/tyyoj/tyyoj-frontend/dist:ro,Z
+      - ../tyyoj-backend/assets:/home/nomoka/projects/tyyoj/tyyoj-backend/assets:ro,Z
+      - ../tyyoj-frontend/public/logo.jpg:/home/nomoka/projects/tyyoj/tyyoj-frontend/public/logo.jpg:ro,Z
+      - ../tyyoj-frontend/public/favicon.ico:/home/nomoka/projects/tyyoj/tyyoj-frontend/public/favicon.ico:ro,Z
+
+volumes:
+  pgdata:
+  redisdata:
+  rabbitmqdata:
