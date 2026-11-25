@@ -1,0 +1,13 @@
+[Container]
+ContainerName=tyyoj-judge
+Image=localhost/tyyoj-judge:latest
+AddCapability=SYS_PTRACE SYS_ADMIN
+SecurityLabelDisable=true
+Environment=TYYOJ_BRIDGE_HOST=tyyoj-backend TYYOJ_BRIDGE_PORT=9999 TYYOJ_JUDGE_NAME=tyyoj-judge-quadlet-1
+Network=tyyoj.network
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,17 @@
+[Container]
+ContainerName=tyyoj-postgres
+Image=docker.io/library/postgres:17-alpine
+Environment=POSTGRES_DB=tyyoj POSTGRES_USER=tyyoj POSTGRES_PASSWORD=tyyoj_prod_password
+Volume=tyyoj-pgdata.volume:/var/lib/postgresql/data:Z
+PublishPort=5432:5432
+Network=tyyoj.network
+HealthCmd=pg_isready -U tyyoj -d tyyoj
+HealthInterval=10s
+HealthTimeout=3s
+HealthRetries=5
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

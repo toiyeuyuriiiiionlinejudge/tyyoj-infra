@@ -1,0 +1,12 @@
+[Container]
+ContainerName=tyyoj-redis
+Image=docker.io/library/redis:7.4-alpine
+Volume=tyyoj-redisdata.volume:/data:Z
+PublishPort=6379:6379
+Network=tyyoj.network
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

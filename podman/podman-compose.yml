@@ -1,0 +1,225 @@
+version: '3.8'
+
+# TYYOJ Podman Multi-Container Production Orchestration (Strictly Podman - Zero Docker)
+networks:
+  tyyoj_net:
+    driver: bridge
+
+services:
+  postgres:
+    image: docker.io/library/postgres:17-alpine
+    container_name: tyyoj-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tyyoj
+      POSTGRES_USER: tyyoj
+      POSTGRES_PASSWORD: tyyoj_prod_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data:Z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tyyoj -d tyyoj"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2048M
+    networks:
+      - tyyoj_net
+
+  redis:
+    image: docker.io/library/redis:7.4-alpine
+    container_name: tyyoj-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data:Z
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+    networks:
+      - tyyoj_net
+
+  rabbitmq:
+    image: docker.io/library/rabbitmq:4.0-alpine
+    container_name: tyyoj-rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq:Z
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1024M
+    networks:
+      - tyyoj_net
+
+  tyyoj-backend:
+    build:
+      context: ../../
+      dockerfile: tyyoj-infra/podman/Containerfile.backend
+    container_name: tyyoj-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      TYYOJ_DATABASE_URL: postgres://tyyoj:tyyoj_prod_password@postgres:5432/tyyoj
+      TYYOJ_REDIS_URL: redis://redis:6379/0
+      TYYOJ_RABBITMQ_URL: amqp://rabbitmq:5672
+      TYYOJ_BRIDGE_PORT: 9999
+      TYYOJ_PROBLEMS_DIR: /var/problems
+    ports:
+      - "8000:8000"
+      - "9999:9999"
+    volumes:
+      - problems_data:/var/problems:Z
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 2048M
+    networks:
+      - tyyoj_net
+
+  tyyoj-judge:
+    build:
+      context: ../../
+      dockerfile: tyyoj-infra/podman/Containerfile.judge
+    container_name: tyyoj-judge
+    restart: unless-stopped
+    depends_on:
+      - tyyoj-backend
+    cap_add:
+      - SYS_PTRACE
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=unconfined
+    environment:
+      TYYOJ_BRIDGE_HOST: tyyoj-backend
+      TYYOJ_BRIDGE_PORT: 9999
+      TYYOJ_JUDGE_NAME: tyyoj-judge-prod-1
+      TYYOJ_BRIDGE_AUTH_KEY: tyyoj-default-key
+      TYYOJ_PROBLEMS_DIR: /var/problems
+    volumes:
+      - problems_data:/var/problems:ro,Z
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 4096M
+    networks:
+      - tyyoj_net
+
+  tyyoj-realtime:
+    build:
+      context: ../../tyyoj-realtime
+      dockerfile: ../tyyoj-infra/podman/Containerfile.realtime
+    container_name: tyyoj-realtime
+    restart: unless-stopped
+    depends_on:
+      - redis
+    environment:
+      PORT: 3000
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "3000:3000"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+    networks:
+      - tyyoj_net
+
+  tyyoj-media:
+    build:
+      context: ../../tyyoj-media
+      dockerfile: ../tyyoj-infra/podman/Containerfile.media
+    container_name: tyyoj-media
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    volumes:
+      - media_data:/home/nomoka/media:Z
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+    networks:
+      - tyyoj_net
+
+  tyyoj-docs:
+    build:
+      context: ../../tyyoj-docs
+      dockerfile: ../tyyoj-infra/podman/Containerfile.docs
+    container_name: tyyoj-docs
+    restart: unless-stopped
+    ports:
+      - "8082:80"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 256M
+    networks:
+      - tyyoj_net
+
+  nginx:
+    image: docker.io/library/nginx:1.27-alpine
+    container_name: tyyoj-nginx
+    restart: unless-stopped
+    depends_on:
+      - tyyoj-backend
+      - tyyoj-realtime
+      - tyyoj-media
+      - tyyoj-docs
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../nginx.conf:/etc/nginx/nginx.conf:ro,Z
+      - ../../tyyoj-frontend/dist:/home/nomoka/projects/tyyoj/tyyoj-frontend/dist:ro,Z
+      - ../../tyyoj-docs/docs:/home/nomoka/projects/tyyoj/tyyoj-docs/docs:ro,Z
+      - ../../tyyoj-backend/assets:/home/nomoka/projects/tyyoj/tyyoj-backend/assets:ro,Z
+      - ../../tyyoj-frontend/public/logo.webp:/home/nomoka/projects/tyyoj/tyyoj-frontend/public/logo.webp:ro,Z
+      - ../../tyyoj-frontend/public/favicon.ico:/home/nomoka/projects/tyyoj/tyyoj-frontend/public/favicon.ico:ro,Z
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 512M
+    networks:
+      - tyyoj_net
+
+volumes:
+  pg_data:
+  redis_data:
+  rabbitmq_data:
+  problems_data:
+  media_data:
