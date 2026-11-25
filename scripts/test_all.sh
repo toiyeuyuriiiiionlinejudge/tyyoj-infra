@@ -83,6 +83,10 @@ echo ""
 python3 "$SCRIPT_DIR/test_brand_and_webp.py"
 echo ""
 
+# 20. User Settings (/settings), Custom Script Isolation & Navbar/Page Toggle Cleanup (Port 80)
+python3 "$SCRIPT_DIR/test_user_settings.py"
+echo ""
+
 echo "=========================================================="
 echo "  ALL VERIFICATION TESTS PASSED SUCCESSFULLY ON PORT 80!  "
 echo "=========================================================="
