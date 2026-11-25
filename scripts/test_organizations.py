@@ -224,11 +224,27 @@ def main():
     if not any(o["slug"] == ORG_SLUG for o in org_adm_orgs):
         print_fail("Assigned org admin could not see unlisted org in /organizations")
 
-    # Non-member viewing /organization/:slug does NOT see notice or financial credits
+    # Non-member viewing /organization/:slug does NOT see notice, recent_problems, members, tags, or financial credits
+    guest_detail = http_json(f"/organization/{ORG_SLUG}", expected_status=200).get("data", {})
     non_mem_detail = http_json(f"/organization/{ORG_SLUG}", token=contestant_token, expected_status=200).get("data", {})
-    if non_mem_detail.get("notice") != "" or non_mem_detail.get("paid_credit") is not None:
-        print_fail(f"Sensitive notice/credits leaked to non-member: {non_mem_detail}")
-    print_pass("Unlisted filtering & non-member notice/credit redaction verified")
+    for detail in (guest_detail, non_mem_detail):
+        if (
+            detail.get("notice") != ""
+            or detail.get("paid_credit") is not None
+            or detail.get("recent_problems") != []
+            or detail.get("members") != []
+            or detail.get("tags") != []
+        ):
+            print_fail(f"Sensitive org data leaked to non-member/guest: {detail}")
+
+    # Guests (401) and non-members (403) MUST be rejected on all 5 org sub-resource APIs
+    restricted_subroutes = ["members", "problems", "contests", "submissions", "tags"]
+    for sub in restricted_subroutes:
+        r_guest = http_json(f"/organization/{ORG_SLUG}/{sub}", expected_status=401)
+        assert_sanitized(r_guest, f"guest GET /organization/{ORG_SLUG}/{sub}")
+        r_nonmem = http_json(f"/organization/{ORG_SLUG}/{sub}", token=contestant_token, expected_status=403)
+        assert_sanitized(r_nonmem, f"non-member GET /organization/{ORG_SLUG}/{sub}")
+    print_pass("Unlisted filtering, empty recent_problems, and 401/403 gating on all 5 org sub-resources verified")
 
     # 4. Closed org join request & Non-admin 403 enforcement
     join_resp = http_json(
@@ -273,10 +289,14 @@ def main():
         expected_status=200,
     )
 
-    # Approved member now sees notice and sees org in /organizations
+    # Approved member now sees notice, sees org in /organizations, and can access all 5 org sub-resources (200 OK)
     mem_detail = http_json(f"/organization/{ORG_SLUG}", token=contestant_token, expected_status=200).get("data", {})
     if not mem_detail.get("is_member") or mem_detail.get("notice") != "Important notice for members!":
         print_fail(f"Approved member missing membership/notice: {mem_detail}")
+    for sub in restricted_subroutes:
+        res_mem = http_json(f"/organization/{ORG_SLUG}/{sub}", token=contestant_token, expected_status=200)
+        if not isinstance(res_mem.get("data"), list):
+            print_fail(f"Approved member expected list on /organization/{ORG_SLUG}/{sub}, got: {res_mem}")
 
     # Capacity check: 3rd user exceeds max_size=2 -> 400 Bad Request
     cap_resp = http_json(
@@ -334,6 +354,19 @@ def main():
     org_probs = http_json(f"/organization/{ORG_SLUG}/problems", token=contestant_token, expected_status=200).get("data", [])
     if not any(p["code"] == ORG_PROB_CODE for p in org_probs):
         print_fail(f"Org member missing private org problem: {org_probs}")
+
+    # Confirm recent_problems is visible to approved member AND still hidden (== []) + 403 for non-member extra_token
+    mem_detail_after = http_json(f"/organization/{ORG_SLUG}", token=contestant_token, expected_status=200).get("data", {})
+    if not any(p["code"] == ORG_PROB_CODE for p in mem_detail_after.get("recent_problems", [])):
+        print_fail(f"Approved member missing recent_problems after creation: {mem_detail_after}")
+    extra_detail_after = http_json(f"/organization/{ORG_SLUG}", token=extra_token, expected_status=200).get("data", {})
+    if extra_detail_after.get("recent_problems") != []:
+        print_fail(f"Non-member received non-empty recent_problems: {extra_detail_after}")
+    for sub in restricted_subroutes:
+        http_json(f"/organization/{ORG_SLUG}/{sub}", token=extra_token, expected_status=403)
+    org_tags = http_json(f"/organization/{ORG_SLUG}/tags", token=contestant_token, expected_status=200).get("data", [])
+    if not any(t["name"] == "Binary Search" for t in org_tags):
+        print_fail(f"Approved member missing org tags via GET /tags: {org_tags}")
 
     # Create org-scoped contest + verify scoreboard includes org short_name
     http_json(
