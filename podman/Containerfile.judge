@@ -6,7 +6,10 @@ WORKDIR /app/tyyoj-judge
 RUN cargo build --release
 
 FROM docker.io/library/debian:13-slim
-RUN apt-get update && apt-get install -y --no-install-recommends     build-essential     g++     gcc     fp-compiler     default-jdk-headless     python3     ca-certificates     && rm -rf /var/lib/apt/lists/*
+RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential g++ gcc fp-compiler default-jdk-headless python3 ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /app/tyyoj-judge/target/release/tyyoj-judge /app/tyyoj-judge
 CMD ["/app/tyyoj-judge"]

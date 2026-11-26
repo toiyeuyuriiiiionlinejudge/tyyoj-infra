@@ -6,8 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PODMAN_DIR="$SCRIPT_DIR/../podman"
 
 # 1. Check podman and podman-compose
-which podman >/dev/null || (echo "ERROR: podman is required" && exit 1)
-which podman-compose >/dev/null || (echo "ERROR: podman-compose is required" && exit 1)
+command -v podman >/dev/null || { echo "ERROR: podman is required"; exit 1; }
+command -v podman-compose >/dev/null || { echo "ERROR: podman-compose is required"; exit 1; }
 
 # 2. Deploy via podman-compose
 cd "$PODMAN_DIR"

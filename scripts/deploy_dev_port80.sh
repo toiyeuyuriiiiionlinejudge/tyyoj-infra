@@ -8,8 +8,8 @@ INFRA_DIR="$PROJECT_DIR/tyyoj-infra"
 # 1. Allow port 80 and ensure permissions
 sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80 >/dev/null 2>&1 || true
 chmod 755 /home/nomoka
-sudo mkdir -p /var/problems
-sudo chown -R "${USER}":"${USER}" /var/problems 2>/dev/null || sudo chmod 777 /var/problems 2>/dev/null || true
+sudo mkdir -p /var/problems /tmp/tyyoj_uploads
+sudo chown -R "${USER}":"${USER}" /var/problems /tmp/tyyoj_uploads 2>/dev/null || sudo chmod 777 /var/problems /tmp/tyyoj_uploads 2>/dev/null || true
 
 # 2. Cleanup stale background processes safely without killing caller shells
 echo "Cleaning up any stale processes on ports 80, 8000, 3000, 8081, 9999..."
@@ -23,9 +23,13 @@ fuser -k 8081/tcp 2>/dev/null || true
 fuser -k 9999/tcp 2>/dev/null || true
 sleep 1
 
-# 3. Ensure PostgreSQL is active
+# 3. Ensure PostgreSQL and Redis are active
 sudo systemctl start postgresql 2>/dev/null || true
+sudo systemctl start redis-server 2>/dev/null || true
 export TYYOJ_DATABASE_URL="postgres://tyyoj:tyyoj@localhost:5432/tyyoj"
+export TYYOJ_REDIS_URL="redis://127.0.0.1:6379/0"
+redis-cli --scan --pattern 'tyyoj:rl:*' | xargs -r redis-cli DEL >/dev/null 2>&1 || true
+redis-cli --scan --pattern 'tyyoj:lock:*' | xargs -r redis-cli DEL >/dev/null 2>&1 || true
 
 # 4. Start backend
 echo "Starting tyyoj-backend on port 8000 & TCP bridge :9999..."
@@ -53,7 +57,11 @@ sleep 1
 # 7. Start judge daemon
 echo "Starting tyyoj-judge connecting to :9999..."
 cd "$PROJECT_DIR/tyyoj-judge"
-setsid ./target/debug/tyyoj-judge </dev/null > /tmp/tyyoj-judge.log 2>&1 &
+JUDGE_BIN="./target/release/tyyoj-judge"
+if [ ! -f "$JUDGE_BIN" ]; then
+    JUDGE_BIN="./target/debug/tyyoj-judge"
+fi
+setsid "$JUDGE_BIN" </dev/null > /tmp/tyyoj-judge.log 2>&1 &
 sleep 1
 
 disown -a 2>/dev/null || true

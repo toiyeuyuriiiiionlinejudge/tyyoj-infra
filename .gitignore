@@ -96,3 +96,9 @@ dist-ssr/
 .vite/
 *.tsbuildinfo
 
+# ==========================================
+# PYTHON TEST ARTIFACTS
+# ==========================================
+__pycache__/
+*.py[cod]
+

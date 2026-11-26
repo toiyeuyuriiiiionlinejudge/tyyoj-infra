@@ -1,5 +1,3 @@
-version: '3.8'
-
 # TYYOJ Podman Multi-Container Production Orchestration (Strictly Podman - Zero Docker)
 networks:
   tyyoj_net:
@@ -92,13 +90,16 @@ services:
       TYYOJ_REDIS_URL: redis://redis:6379/0
       TYYOJ_RABBITMQ_URL: amqp://rabbitmq:5672
       TYYOJ_BRIDGE_PORT: 9999
+      TYYOJ_PROBLEMS_DIR: /var/problems
+      TYYOJ_MEDIA_DIR: /home/nomoka/media
       TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime:3000/internal/broadcast
       TYYOJ_INTERNAL_BROADCAST_SECRET: tyyoj-internal-realtime-secret
     ports:
       - "8000:8000"
       - "9999:9999"
     volumes:
-      - problems_data:/home/nomoka/problems:Z
+      - problems_data:/var/problems:Z
+      - media_data:/home/nomoka/media:Z
     deploy:
       resources:
         limits:
@@ -125,8 +126,9 @@ services:
       TYYOJ_BRIDGE_PORT: 9999
       TYYOJ_JUDGE_NAME: tyyoj-judge-prod-1
       TYYOJ_BRIDGE_AUTH_KEY: tyyoj-default-key
+      TYYOJ_PROBLEMS_DIR: /var/problems
     volumes:
-      - problems_data:/home/nomoka/problems:ro,Z
+      - problems_data:/var/problems:ro,Z
     deploy:
       resources:
         limits:
