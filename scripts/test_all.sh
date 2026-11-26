@@ -39,6 +39,7 @@ echo "Frontend zero-warning check passed."
 echo "Checking Node.js, Shell, Python, Nginx & Podman Compose syntax/warnings..."
 node --check "$PROJECT_DIR/tyyoj-realtime/src/server.js"
 node --check "$PROJECT_DIR/tyyoj-media/src/server.js"
+node --check "$SCRIPT_DIR/test_responsive_layout.mjs"
 (cd "$PROJECT_DIR/tyyoj-realtime" && npm test)
 for SH_FILE in "$SCRIPT_DIR"/*.sh; do
     bash -n "$SH_FILE"
@@ -158,6 +159,11 @@ echo ""
 # 22. Security Hardening, Multi-Layer Rate Limiting, 2FA Anti-Replay, SSRF & Chunked File Uploads (Port 80)
 flush_rate_limits
 python3 "$SCRIPT_DIR/test_security_hardening_and_chunk_upload.py"
+echo ""
+
+# 23. Responsive Layout, Navbar Single-Line & Anti-Overflow Verification Across Viewports (Port 80)
+flush_rate_limits
+node "$SCRIPT_DIR/test_responsive_layout.mjs"
 echo ""
 
 echo "=========================================================="
