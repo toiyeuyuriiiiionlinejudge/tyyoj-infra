@@ -93,6 +93,8 @@ services:
       TYYOJ_RABBITMQ_URL: amqp://rabbitmq:5672
       TYYOJ_BRIDGE_PORT: 9999
       TYYOJ_PROBLEMS_DIR: /var/problems
+      TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime:3000/internal/broadcast
+      TYYOJ_INTERNAL_BROADCAST_SECRET: tyyoj-internal-realtime-secret
     ports:
       - "8000:8000"
       - "9999:9999"
@@ -146,6 +148,8 @@ services:
     environment:
       PORT: 3000
       REDIS_URL: redis://redis:6379/0
+      TYYOJ_BACKEND_INTERNAL_URL: http://tyyoj-backend:8000
+      TYYOJ_INTERNAL_BROADCAST_SECRET: tyyoj-internal-realtime-secret
     ports:
       - "3000:3000"
     deploy:

@@ -157,4 +157,28 @@ for repo in repos:
     assert res.stdout.strip() == "", f"AI_REQUIREMENTS.md is still tracked in {repo}: {res.stdout}"
 print("✓ 6. .gitignore and untracked status of AI_REQUIREMENTS.md verified across all 9 repositories.")
 
-print("\nSUCCESS: All routes, profile, status redaction, bilingual & gitignore requirements verified!")
+# 7. Verify zero manual Refresh buttons remain & React Query automatic sync is wired
+frontend_src = Path("/home/nomoka/projects/tyyoj/tyyoj-frontend/src")
+for tsx_file in list((frontend_src / "views").glob("*.tsx")) + list((frontend_src / "components").glob("*.tsx")):
+    content = tsx_file.read_text(encoding="utf-8")
+    for btn_match in re.finditer(r"<button\b[^>]*>.*?</button>", content, re.DOTALL):
+        btn_html = btn_match.group(0)
+        assert not re.search(r">\s*(Refresh|Refreshing\.\.\.|Làm mới)\s*<", btn_html), (
+            f"Found forbidden manual Refresh button in {tsx_file}: {btn_html}"
+        )
+
+for sync_file in ["JudgeStatusView.tsx", "SubmissionsView.tsx", "ContestsView.tsx", "AdminView.tsx"]:
+    text = (frontend_src / "views" / sync_file).read_text(encoding="utf-8")
+    assert "useQuery" in text, f"{sync_file} missing React Query useQuery automatic sync"
+    assert "refetchIntervalInBackground: false" in text, f"{sync_file} must pause background polling when tab is hidden"
+    assert "refetchOnWindowFocus: true" in text and "refetchOnReconnect: true" in text, (
+        f"{sync_file} missing focus/reconnect sync configuration"
+    )
+
+dist_assets = list(Path("/home/nomoka/projects/tyyoj/tyyoj-frontend/dist/assets").glob("*.js"))
+assert len(dist_assets) > 0, "Built frontend dist/assets JS bundle missing"
+bundle_text = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in dist_assets)
+assert "Refreshing..." not in bundle_text, "Stale 'Refreshing...' manual button label found in built bundle"
+print("✓ 7. Zero manual Refresh buttons & automatic React Query sync verified in source and built dist bundle.")
+
+print("\nSUCCESS: All routes, profile, status redaction, auto-sync, bilingual & gitignore requirements verified!")
