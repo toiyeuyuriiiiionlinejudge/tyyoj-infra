@@ -7,24 +7,16 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import zlib
 
-BASE_URL = "http://localhost:80"
+from test_common import BASE_URL, request_json_tuple
 
 
 def post_json(path, data):
-    req = urllib.request.Request(
-        f"{BASE_URL}{path}",
-        data=json.dumps(data).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read().decode("utf-8"))
+    """POST JSON payload to `path` and return `(status_code, decoded_json)`."""
+    return request_json_tuple("POST", path, data=data)
 
 
 def encode_bridge_packet(obj):

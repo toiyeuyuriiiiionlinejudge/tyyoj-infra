@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Script: test_sandbox_isolation.sh
+# Description: Verifies Linux namespace (unshare) and ptrace kernel isolation capabilities for TYYOJ judging.
 set -e
 
 echo "=== VERIFYING SANDBOX ISOLATION & RESOURCE LIMITS ==="

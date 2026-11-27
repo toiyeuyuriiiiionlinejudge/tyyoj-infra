@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Script: test_all.sh
+# Description: Runs zero-warning build gates across all repos and executes all 24 verification suites on Port 80.
 set -e
 
 echo "=========================================================="
@@ -169,6 +171,16 @@ echo ""
 # 24. Full Contest Subsystem (Hub, Detail View, Access Gating, Submission Limits, Admin Manager) (Port 80)
 flush_rate_limits
 python3 "$SCRIPT_DIR/test_contests_full.py"
+echo ""
+
+# 25. User Avatar System (1:1 WebP Pipeline) & Script Injection / CSP Hardening (Port 80)
+flush_rate_limits
+python3 "$SCRIPT_DIR/test_avatar_and_xss_protection.py"
+echo ""
+
+# 26. Active Script-Injection Rejection & Web GUI Judge Server Creation/Rotation (Port 80)
+flush_rate_limits
+python3 "$SCRIPT_DIR/test_script_blocking_and_judge_gui.py"
 echo ""
 
 echo "=========================================================="

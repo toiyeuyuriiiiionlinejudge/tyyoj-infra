@@ -9,40 +9,16 @@ Verifies:
 5. Translation dictionaries (vi and en) are 100% complete with zero missing keys.
 6. AI_REQUIREMENTS.md is strictly ignored and untracked across all 9 repositories.
 """
-import urllib.request
-import urllib.error
 import json
 import re
 import subprocess
-from pathlib import Path
 import sys
+import urllib.request
+from pathlib import Path
 
-BASE_URL = "http://localhost:80"
+from test_common import BASE_URL, request_json_tuple as request
 
 print("=== VERIFYING ROUTES, USER PROFILE, JUDGE STATUS & BILINGUAL PARITY ===")
-
-def request(method, path, data=None, token=None):
-    url = f"{BASE_URL}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req) as resp:
-            body_bytes = resp.read()
-            try:
-                body_json = json.loads(body_bytes.decode())
-            except Exception:
-                body_json = body_bytes.decode()
-            return resp.status, body_json
-    except urllib.error.HTTPError as e:
-        body_bytes = e.read()
-        try:
-            body_json = json.loads(body_bytes.decode())
-        except Exception:
-            body_json = body_bytes.decode()
-        return e.code, body_json
 
 # 1. Verify frontend routes return HTTP 200 (HTML)
 for path in ["/submissions", "/status", "/user/admin"]:

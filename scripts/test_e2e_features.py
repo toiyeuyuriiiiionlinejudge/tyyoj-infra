@@ -4,32 +4,10 @@ TYYOJ End-to-End Feature Verification Suite
 Validates registration, problem creation, code submission, contest registration,
 scoreboard evaluation, Elo rating recalculation, comments, tickets, and URL shortener on Port 80.
 """
-import urllib.request
-import urllib.error
-import json
 import time
 import random
-import sys
 
-BASE_URL = "http://localhost:80"
-
-def request(method, path, data=None, token=None):
-    url = f"{BASE_URL}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status, json.loads(resp.read().decode())
-    except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read().decode())
-        except Exception:
-            return e.code, {}
-    except Exception as e:
-        return 500, {"error": str(e)}
+from test_common import request_json_tuple as request
 
 def main():
     print("=== 1. USER REGISTRATION & AUTHENTICATION ===")

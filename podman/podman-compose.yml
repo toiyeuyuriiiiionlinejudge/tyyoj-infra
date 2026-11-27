@@ -92,6 +92,7 @@ services:
       TYYOJ_BRIDGE_PORT: 9999
       TYYOJ_PROBLEMS_DIR: /var/problems
       TYYOJ_MEDIA_DIR: /home/nomoka/media
+      TYYOJ_AVATARS_DIR: /home/nomoka/media/avatars
       TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime:3000/internal/broadcast
       TYYOJ_INTERNAL_BROADCAST_SECRET: tyyoj-internal-realtime-secret
     ports:

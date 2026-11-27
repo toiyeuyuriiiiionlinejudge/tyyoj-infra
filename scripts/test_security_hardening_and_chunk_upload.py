@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-BASE = "http://localhost"
+from test_common import BASE_URL as BASE, http_raw
 
 
 def http_req(
@@ -27,17 +27,9 @@ def http_req(
     raw_bytes=None,
     follow_redirects=False,
 ):
-    hdrs = dict(headers or {})
-    data = raw_bytes
-    if body is not None:
-        data = json.dumps(body).encode("utf-8")
-        hdrs.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(f"{BASE}{path}", data=data, headers=hdrs, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return resp.status, dict(resp.headers), resp.read()
-    except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers), e.read()
+    """Execute a raw HTTP request returning `(status, headers_dict, body_bytes)`."""
+    del follow_redirects
+    return http_raw(method, path, body=body, headers=headers, raw_bytes=raw_bytes, base_url=BASE)
 
 
 def generate_totp(secret_b32: str, for_time: int | None = None) -> str:

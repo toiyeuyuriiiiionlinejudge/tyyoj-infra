@@ -8,39 +8,12 @@ Verifies:
 4. Live Port 80 dynamic SQL injection fuzzing on query parameters, ordering allowlists, and pagination bounds.
 """
 import os
+import random
 import re
 import sys
-import json
-import random
-import urllib.request
-import urllib.error
+import urllib.parse
 
-BASE_URL = "http://localhost:80"
-
-def request(method, path, data=None, token=None):
-    url = f"{BASE_URL}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req) as resp:
-            body_bytes = resp.read()
-            try:
-                body_json = json.loads(body_bytes.decode())
-            except Exception:
-                body_json = body_bytes.decode()
-            return resp.status, body_json
-    except urllib.error.HTTPError as e:
-        body_bytes = e.read()
-        try:
-            body_json = json.loads(body_bytes.decode())
-        except Exception:
-            body_json = body_bytes.decode()
-        return e.code, body_json
-    except Exception as e:
-        return 500, {"error": str(e)}
+from test_common import BASE_URL, request_json_tuple as request
 
 def test_static_sqli_audit():
     print("=== 1. STATIC SQL INJECTION AUDIT (tyyoj-backend/src) ===")
@@ -243,7 +216,7 @@ def test_dynamic_sqli_fuzzing():
     print("  -> PASS: Dynamic SQL injection fuzzing completed with zero vulnerabilities.")
 
 def main():
-    import urllib.parse
+    """Run static SQLi audit, auth form checks, password policy tests, and dynamic fuzzing."""
     test_static_sqli_audit()
     test_frontend_auth_form_audit()
     test_password_strength_api()

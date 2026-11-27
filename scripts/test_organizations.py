@@ -14,108 +14,41 @@ Verification suite #18 for Toi Yêu Yuri Online Judge (TYYOJ):
 import glob
 import json
 import os
-import sys
 import time
-import urllib.error
-import urllib.request
 
-API_BASE = "http://127.0.0.1/api/v2"
-ROOT_DIR = "/home/nomoka/projects/tyyoj"
+from test_common import (
+    API_BASE,
+    FORBIDDEN_LEAKS,
+    ROOT_DIR,
+    api_json,
+    assert_sanitized,
+    login,
+    print_fail,
+    print_pass,
+    register_temp_user,
+)
+
 ORG_SLUG = "test_org_sys"
 ORG_PROB_CODE = "test_org_prob_1"
 ORG_CONTEST_KEY = "test-org-contest-1"
 
-FORBIDDEN_LEAKS = [
-    "sqlx",
-    "postgres",
-    "traceback",
-    "stacktrace",
-    "panic at",
-    "constraint",
-    "syntax error",
-]
-
-
-def print_pass(msg):
-    print(f"  [PASS] {msg}")
-
-
-def print_fail(msg):
-    print(f"  [FAIL] {msg}")
-    sys.exit(1)
-
 
 def http_json(path, method="GET", data=None, token=None, expected_status=200):
-    url = f"{API_BASE}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-
-    try:
-        with urllib.request.urlopen(req) as resp:
-            status = resp.status
-            raw = resp.read().decode("utf-8")
-            if expected_status is not None and status != expected_status:
-                print_fail(f"{method} {path} expected {expected_status}, got {status}: {raw}")
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                parsed["status_code"] = status
-            return parsed
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8")
-        if expected_status is None or e.code == expected_status:
-            try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict):
-                    parsed["status_code"] = e.code
-                return parsed
-            except Exception:
-                return {"raw": raw, "status_code": e.code}
-        print_fail(f"{method} {path} HTTP {e.code} (expected {expected_status}): {raw}")
-    except Exception as e:
-        print_fail(f"{method} {path} network error: {e}")
-
-
-def assert_sanitized(resp, ctx):
-    txt = json.dumps(resp).lower()
-    for term in FORBIDDEN_LEAKS:
-        if term in txt:
-            print_fail(f"Internal error term '{term}' leaked ({ctx}): {txt}")
-
-
-def login(username, password):
-    req = urllib.request.Request(
-        "http://127.0.0.1/api/auth/login",
-        data=json.dumps({"username": username, "password": password}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
+    """Send a JSON API v2 request and attach `"status_code"` on dictionary replies."""
+    return api_json(
+        path,
+        method=method,
+        data=data,
+        token=token,
+        expected_status=expected_status,
+        include_status_code=True,
     )
-    with urllib.request.urlopen(req) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-        return data.get("token") or (data.get("data") or {}).get("token")
 
 
 def register_user(username, password):
-    req = urllib.request.Request(
-        "http://127.0.0.1/api/auth/register",
-        data=json.dumps(
-            {
-                "username": username,
-                "email": f"{username}@tyyoj.org",
-                "password": password,
-            }
-        ).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status
-    except urllib.error.HTTPError as e:
-        return e.code
+    """Register a test account and return the resulting HTTP status code."""
+    status, _ = register_temp_user(username, password, check_status=False)
+    return status
 
 
 def main():

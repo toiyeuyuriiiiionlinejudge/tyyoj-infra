@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+/**
+ * @file End-to-end Chrome/Chromium BiDi layout audit verifying zero horizontal
+ * overflow and single-line Navbar layout across desktop, tablet, and mobile viewports.
+ */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -220,8 +224,11 @@ async function main() {
             url: `${BASE_URL}${route}`,
             wait: 'complete',
           });
-          // Wait briefly for lazy routes and fetch rendering
-          await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 450))`);
+          // Wait briefly for lazy routes, font loads, and fetch rendering
+          await bidi.evalJs(
+            ctx,
+            `new Promise((r) => setTimeout(r, 450)).then(() => document.fonts ? document.fonts.ready : true)`
+          );
 
           const metrics = await bidi.evalJs(
             ctx,

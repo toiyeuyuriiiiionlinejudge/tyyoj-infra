@@ -12,98 +12,26 @@ End-to-end verification suite for the TYYOJ Complete Contest Subsystem:
 """
 
 import io
-import json
 import os
-import random
-import string
-import sys
-import urllib.error
-import urllib.request
 import zipfile
 from datetime import datetime, timedelta, timezone
 
-BASE_URL = "http://127.0.0.1"
-API_BASE = f"{BASE_URL}/api/v2"
-
-
-def rand_suffix(n=6):
-    return "".join(random.choices(string.ascii_lowercase + string.digits, k=n))
-
-
-def print_pass(msg):
-    print(f"  [PASS] {msg}")
-
-
-def print_fail(msg):
-    print(f"  [FAIL] {msg}")
-    sys.exit(1)
-
-
-def http_json(path, method="GET", data=None, token=None, expected_status=200):
-    url = f"{API_BASE}{path}" if path.startswith("/") else path
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            status = resp.status
-            raw = resp.read().decode("utf-8")
-            if expected_status is not None and status != expected_status:
-                print_fail(f"{method} {path} expected {expected_status}, got {status}: {raw}")
-            return json.loads(raw) if raw.strip() else {}
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8")
-        if expected_status is not None and e.code != expected_status:
-            print_fail(f"{method} {path} expected {expected_status}, got {e.code}: {raw}")
-        try:
-            return json.loads(raw)
-        except Exception:
-            return {"error": raw, "status": e.code}
-
-
-def http_bytes(path, token=None, expected_status=200):
-    url = f"{API_BASE}{path}"
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        assert resp.status == expected_status, f"Expected {expected_status}, got {resp.status}"
-        return resp.headers.get("Content-Type", ""), resp.read()
-
-
-def login(username, password):
-    req = urllib.request.Request(
-        f"{BASE_URL}/api/auth/login",
-        data=json.dumps({"username": username, "password": password}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        d = json.loads(resp.read().decode("utf-8"))
-        return d["token"]
+from test_common import (
+    API_BASE,
+    BASE_URL,
+    api_json as http_json,
+    http_bytes,
+    login,
+    print_fail,
+    print_pass,
+    rand_suffix,
+    register_temp_user as _register_user_raw,
+)
 
 
 def register_temp_user(username, password):
-    req = urllib.request.Request(
-        f"{BASE_URL}/api/auth/register",
-        data=json.dumps(
-            {
-                "username": username,
-                "email": f"{username}@example.org",
-                "password": password,
-            }
-        ).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            resp.read()
-    except urllib.error.HTTPError:
-        pass
+    """Register a temporary contestant account (ignoring duplicates) and return its bearer token."""
+    _register_user_raw(username, password, email=f"{username}@example.org", check_status=False)
     return login(username, password)
 
 

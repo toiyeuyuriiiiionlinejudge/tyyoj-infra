@@ -1,24 +1,17 @@
 #!/usr/bin/env python3
-import urllib.request
-import json
-import sys
+"""
+TYYOJ Authentication, Registration, Token Format & Admin Impersonation Suite (Port 80).
+"""
 
-BASE_URL = "http://localhost:80/api"
+from test_common import request_json_tuple
 
 print("=== VERIFYING AUTHENTICATION, TOKENS, AND 2FA VIA PORT 80 ===")
 
+
 def make_req(path, data=None, token=None):
-    url = f"{BASE_URL}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data else None
-    req = urllib.request.Request(url, data=body, headers=headers)
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read().decode("utf-8"))
+    """Issue a POST (when data provided) or GET request under `/api`."""
+    method = "POST" if data is not None else "GET"
+    return request_json_tuple(method, f"/api{path}", data=data, token=token)
 
 # 1. Test Admin Login (Argon2 / PBKDF2)
 status, res = make_req("/auth/login", {"username": "admin", "password": "admin"})

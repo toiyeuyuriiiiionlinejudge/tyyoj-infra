@@ -58,11 +58,13 @@ OWNER_ALLOW_RE = re.compile(
 
 
 def fail(msg):
+    """Print failure reason and exit cleanly with code 1."""
     print(f"FAIL: {msg}")
     sys.exit(1)
 
 
 def main():
+    """Run repository brand allowlist and live Port 80 WebP asset checks."""
     print("==========================================================")
     print("  BRAND STANDARDIZATION & WEBP LOGO VERIFICATION SUITE")
     print("==========================================================")

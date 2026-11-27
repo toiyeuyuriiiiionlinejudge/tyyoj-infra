@@ -9,64 +9,10 @@ Verification suite for Toi Yêu Yuri Online Judge (TYYOJ):
 - Documentation bilingual coverage in tyyoj-docs (docs/vi/ + _sidebar.md)
 """
 
-import sys
 import os
 import re
-import json
-import urllib.request
-import urllib.error
 
-API_BASE = "http://127.0.0.1/api/v2"
-
-def print_pass(msg):
-    print(f"  [PASS] {msg}")
-
-def print_fail(msg):
-    print(f"  [FAIL] {msg}")
-    sys.exit(1)
-
-def http_json(path, method="GET", data=None, token=None, lang=None, expected_status=200):
-    url = f"{API_BASE}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    if lang:
-        headers["Accept-Language"] = lang
-
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-
-    try:
-        with urllib.request.urlopen(req) as resp:
-            status = resp.status
-            res_body = resp.read().decode("utf-8")
-            if status != expected_status:
-                print_fail(f"{method} {path} expected {expected_status}, got {status}: {res_body}")
-            try:
-                return json.loads(res_body)
-            except Exception:
-                return {"raw": res_body}
-    except urllib.error.HTTPError as e:
-        res_body = e.read().decode("utf-8")
-        if e.code != expected_status:
-            print_fail(f"{method} {path} expected {expected_status}, got {e.code}: {res_body}")
-        try:
-            return json.loads(res_body)
-        except Exception:
-            return {"error": res_body, "status": e.code}
-
-def login(username, password):
-    url = "http://127.0.0.1/api/auth/login"
-    body = json.dumps({"username": username, "password": password}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if "token" not in data:
-                print_fail(f"Login failed for {username}: {data}")
-            return data["token"]
-    except urllib.error.HTTPError as e:
-        print_fail(f"Login HTTP {e.code} for {username}: {e.read().decode('utf-8')}")
+from test_common import API_BASE, api_json as http_json, login, print_fail, print_pass
 
 def test_1_frontend_i18n_parity():
     print("[1/5] Testing Frontend I18n Key Parity between 'vi' and 'en'...")

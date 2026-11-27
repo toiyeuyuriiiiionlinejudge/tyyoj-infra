@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Script: install_systemd_quadlet.sh
+# Description: Installs TYYOJ rootless Podman Quadlet service units and reloads systemd user daemons.
 set -e
 
 echo "=== Installing TYYOJ Podman Quadlet Units to ~/.config/containers/systemd/ ==="

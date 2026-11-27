@@ -6,12 +6,12 @@ Verifies:
 2. Zero leaked library/framework/version fingerprints across headers and public pages.
 3. Authentic competitive-programming purpose descriptions across all public pages.
 """
-import urllib.request
-import urllib.error
 import json
 import sys
+import urllib.error
+import urllib.request
 
-BASE_URL = "http://localhost:80"
+from test_common import BASE_URL, request_json_tuple
 
 FORBIDDEN_ERROR_TERMS = [
     "token", "sql", "postgres", "axum", "serde", "panic",
@@ -25,32 +25,11 @@ FORBIDDEN_PUBLIC_FINGERPRINTS = [
     "katex", "codemirror", "socket.io"
 ]
 
+
 def request(method, path, data=None, token=None, headers_only=False):
-    url = f"{BASE_URL}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req) as resp:
-            headers_dict = dict(resp.headers)
-            body_bytes = resp.read()
-            try:
-                body_json = json.loads(body_bytes.decode())
-            except Exception:
-                body_json = body_bytes.decode()
-            return resp.status, body_json, headers_dict
-    except urllib.error.HTTPError as e:
-        headers_dict = dict(e.headers)
-        body_bytes = e.read()
-        try:
-            body_json = json.loads(body_bytes.decode())
-        except Exception:
-            body_json = body_bytes.decode()
-        return e.code, body_json, headers_dict
-    except Exception as e:
-        return 500, {"error": str(e)}, {}
+    """Execute an HTTP request and return `(status_code, body, headers_dict)`."""
+    del headers_only
+    return request_json_tuple(method, path, data=data, token=token, include_headers=True)
 
 def main():
     print("=== 1. VERIFYING SANITIZED API ERROR RESPONSES ===")

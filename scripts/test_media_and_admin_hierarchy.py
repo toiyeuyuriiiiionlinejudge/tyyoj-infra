@@ -12,93 +12,43 @@ Verifies:
    cannot delete owner's files (403), modify media_base_url (403), or alter owner accounts (403).
 6. Frontend source & built dist/ bundle reflect UI isolation and Media Library workspace.
 """
-import json
 import os
 import re
-import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
-BASE_URL = "http://localhost:80"
-
-
-def print_pass(msg):
-    print(f"  [PASS] {msg}")
-
-
-def print_fail(msg):
-    print(f"  [FAIL] {msg}")
-    sys.exit(1)
-
-
-def request_json(method, path, data=None, token=None):
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(f"{BASE_URL}{path}", data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", errors="replace")
-        try:
-            return e.code, json.loads(raw)
-        except Exception:
-            return e.code, {"error": raw}
+from test_common import (
+    BASE_URL,
+    http_raw,
+    login,
+    post_multipart,
+    print_fail,
+    print_pass,
+    register_temp_user,
+    request_json_tuple as request_json,
+)
 
 
 def upload_multipart(path, filename, content_bytes, content_type="application/octet-stream", token=None):
-    boundary = f"----TyyojBoundary{int(time.time() * 1000)}"
-    lines = [
-        f"--{boundary}\r\n".encode("utf-8"),
-        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode("utf-8"),
-        f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"),
-        content_bytes,
-        f"\r\n--{boundary}--\r\n".encode("utf-8"),
-    ]
-    body = b"".join(lines)
-    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(f"{BASE_URL}{path}", data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", errors="replace")
-        try:
-            return e.code, json.loads(raw)
-        except Exception:
-            return e.code, {"error": raw}
+    """Upload a single file payload to a root-relative endpoint and return `(status_code, json)`."""
+    parsed = post_multipart(
+        path,
+        files=[("file", filename, content_type, content_bytes)],
+        token=token,
+        expected_status=None,
+        api_prefix=False,
+    )
+    return parsed.get("status_code", 200), parsed
 
 
 def fetch_raw(path):
-    req = urllib.request.Request(f"{BASE_URL}{path}", method="GET")
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status, dict(resp.headers), resp.read()
-    except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers), e.read()
-
-
-def login(username, password):
-    code, res = request_json("POST", "/api/v2/auth/login", {"username": username, "password": password})
-    if code != 200 or not res.get("token"):
-        print_fail(f"Login failed for {username}: {code} {res}")
-    return res["token"]
+    """Perform a raw GET request returning `(status_code, headers_dict, body_bytes)`."""
+    return http_raw("GET", path)
 
 
 def register_user(username, password, email):
-    code, res = request_json(
-        "POST",
-        "/api/auth/register",
-        {"username": username, "password": password, "email": email},
-    )
-    if code not in (200, 201):
-        print_fail(f"Registration failed for {username}: {code} {res}")
+    """Register a temporary account via `/api/auth/register`."""
+    register_temp_user(username, password, email=email)
 
 
 def main():

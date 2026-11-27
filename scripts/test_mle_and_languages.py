@@ -6,37 +6,14 @@ TYYOJ Verification Suite:
 3. Zero residual "VNOI Online Judge" occurrences across all 9 repositories
 4. Docsify Documentation site at http://localhost/docs/
 """
-import urllib.request
-import urllib.error
 import json
-import time
-import subprocess
 import os
+import subprocess
 import sys
+import time
+import urllib.request
 
-BASE_URL = "http://localhost:80"
-
-def request(method, path, body=None, token=None):
-    url = f"{BASE_URL}{path}"
-    data = json.dumps(body).encode("utf-8") if body else None
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            content = resp.read().decode("utf-8")
-            try:
-                return resp.status, json.loads(content)
-            except Exception:
-                return resp.status, content
-    except urllib.error.HTTPError as e:
-        err_content = e.read().decode("utf-8")
-        try:
-            return e.code, json.loads(err_content)
-        except Exception:
-            return e.code, err_content
+from test_common import request_json_tuple as request
 
 print("==========================================================")
 print("  TYYOJ MLE & 6-LANGUAGE COMPILER VERIFICATION SUITE")

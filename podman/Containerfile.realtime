@@ -1,3 +1,4 @@
+# Image: tyyoj-realtime (Authenticated Socket.IO live broadcast daemon)
 FROM docker.io/library/node:26-alpine
 WORKDIR /app
 COPY package*.json ./

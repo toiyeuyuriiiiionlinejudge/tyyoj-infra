@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Script: deploy_dev_port80.sh
+# Description: Starts the live TYYOJ stack (PostgreSQL, Redis, backend, realtime, media, judge, Nginx :80).
 set -e
 
 echo "=== TYYOJ DEPLOY DEV PORT 80 ==="
@@ -8,8 +10,8 @@ INFRA_DIR="$PROJECT_DIR/tyyoj-infra"
 # 1. Allow port 80 and ensure permissions
 sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80 >/dev/null 2>&1 || true
 chmod 755 /home/nomoka
-sudo mkdir -p /var/problems /tmp/tyyoj_uploads
-sudo chown -R "${USER}":"${USER}" /var/problems /tmp/tyyoj_uploads 2>/dev/null || sudo chmod 777 /var/problems /tmp/tyyoj_uploads 2>/dev/null || true
+sudo mkdir -p /var/problems /var/media/avatars /tmp/tyyoj_uploads
+sudo chown -R "${USER}":"${USER}" /var/problems /var/media /tmp/tyyoj_uploads 2>/dev/null || sudo chmod -R 777 /var/problems /var/media /tmp/tyyoj_uploads 2>/dev/null || true
 
 # 2. Cleanup stale background processes safely without killing caller shells
 echo "Cleaning up any stale processes on ports 80, 8000, 3000, 8081, 9999..."

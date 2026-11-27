@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Script: test_no_cdn_assets.sh
+# Description: Verifies frontend sources and dist bundles are 100% self-hosted with zero external CDNs.
 set -e
 
 echo "=== VERIFYING ZERO EXTERNAL CDN ASSETS ==="

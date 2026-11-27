@@ -11,76 +11,28 @@ Verification suite for Toi Yêu Yuri Online Judge (TYYOJ):
 7. Full Entity CRUD & Site Configuration.
 """
 
-import sys
 import os
-import json
 import time
-import urllib.request
-import urllib.error
 
-API_BASE = "http://127.0.0.1/api/v2"
+from test_common import API_BASE, api_json, login, print_fail, print_pass, register_temp_user
 
-def print_pass(msg):
-    print(f"  [PASS] {msg}")
-
-def print_fail(msg):
-    print(f"  [FAIL] {msg}")
-    sys.exit(1)
 
 def http_json(path, method="GET", data=None, token=None, expected_status=200):
-    url = f"{API_BASE}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    """Send a JSON API v2 request and inject `"status_code"` on dictionary replies."""
+    return api_json(
+        path,
+        method=method,
+        data=data,
+        token=token,
+        expected_status=expected_status,
+        include_status_code=True,
+    )
 
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-
-    try:
-        with urllib.request.urlopen(req) as resp:
-            status = resp.status
-            res_body = resp.read().decode("utf-8")
-            if expected_status is not None and status != expected_status:
-                print_fail(f"{method} {path} expected {expected_status}, got {status}: {res_body}")
-            try:
-                parsed = json.loads(res_body)
-                parsed["status_code"] = status
-                return parsed
-            except Exception:
-                return {"raw": res_body, "status_code": status}
-    except urllib.error.HTTPError as e:
-        res_body = e.read().decode("utf-8")
-        if expected_status is None or e.code == expected_status:
-            try:
-                parsed = json.loads(res_body)
-                parsed["status_code"] = e.code
-                return parsed
-            except Exception:
-                return {"raw": res_body, "status_code": e.code}
-        print_fail(f"{method} {path} HTTP {e.code} (expected {expected_status}): {res_body}")
-    except Exception as e:
-        print_fail(f"{method} {path} network error: {e}")
-
-def login(username, password):
-    url = "http://127.0.0.1/api/auth/login"
-    data = json.dumps({"username": username, "password": password}).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req) as resp:
-            d = json.loads(resp.read().decode("utf-8"))
-            return d.get("token") or d.get("data", {}).get("token")
-    except Exception as e:
-        print_fail(f"Login failed for {username}: {e}")
 
 def register_user(username, password, email):
-    url = "http://127.0.0.1/api/auth/register"
-    data = json.dumps({"username": username, "password": password, "email": email}).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        print_fail(f"Register failed for {username}: {e}")
+    """Register a test account and return the registration JSON response."""
+    _, res = register_temp_user(username, password, email=email)
+    return res
 
 def test_1_liveide_auth_and_languages(admin_token):
     print("[1/7] Testing Live IDE Authentication & Multi-Language Execution (PY3, CPP14, JAVA)...")

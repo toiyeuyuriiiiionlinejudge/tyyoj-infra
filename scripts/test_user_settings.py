@@ -22,84 +22,26 @@ Verification suite #20 for Toi Yêu Yuri Online Judge (TYYOJ):
 import glob
 import json
 import os
-import sys
 import time
-import urllib.error
 import urllib.request
 
-BASE_URL = "http://127.0.0.1"
-API_BASE = f"{BASE_URL}/api/v2"
-ROOT_DIR = "/home/nomoka/projects/tyyoj"
-
-FORBIDDEN_LEAKS = ["sqlx", "postgres", "traceback", "panic at"]
-
-
-def print_pass(msg):
-    print(f"  [PASS] {msg}")
-
-
-def print_fail(msg):
-    print(f"  [FAIL] {msg}")
-    sys.exit(1)
-
-
-def http_json(path, method="GET", data=None, token=None, expected_status=200):
-    url = f"{API_BASE}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8")
-            if expected_status is not None and resp.status != expected_status:
-                print_fail(f"{method} {path} expected {expected_status}, got {resp.status}: {raw}")
-            return json.loads(raw)
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8")
-        if expected_status is None or e.code == expected_status:
-            try:
-                return json.loads(raw)
-            except Exception:
-                return {"raw": raw, "status_code": e.code}
-        print_fail(f"{method} {path} HTTP {e.code} (expected {expected_status}): {raw}")
-    except Exception as e:
-        print_fail(f"{method} {path} network error: {e}")
-
-
-def assert_sanitized(payload, ctx):
-    txt = json.dumps(payload).lower()
-    for term in FORBIDDEN_LEAKS:
-        if term in txt:
-            print_fail(f"Leaked internal detail '{term}' in {ctx}: {txt}")
+from test_common import (
+    API_BASE,
+    BASE_URL,
+    FORBIDDEN_LEAKS,
+    ROOT_DIR,
+    api_json as http_json,
+    assert_sanitized,
+    login,
+    print_fail,
+    print_pass,
+    register_temp_user,
+)
 
 
 def register_user(username, password):
-    req = urllib.request.Request(
-        f"{BASE_URL}/api/auth/register",
-        data=json.dumps({
-            "username": username,
-            "email": f"{username}@tyyoj.org",
-            "password": password,
-        }).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        assert resp.status == 200
-
-
-def login(username, password):
-    req = urllib.request.Request(
-        f"{BASE_URL}/api/auth/login",
-        data=json.dumps({"username": username, "password": password}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-        return data.get("token") or (data.get("data") or {}).get("token")
+    """Register a temporary account via `/api/auth/register`."""
+    register_temp_user(username, password, email=f"{username}@tyyoj.org")
 
 
 def main():

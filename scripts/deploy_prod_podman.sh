@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Script: deploy_prod_podman.sh
+# Description: Launches the full production TYYOJ multi-container stack using podman-compose.
 set -e
 
 echo "=== TYYOJ DEPLOY PRODUCTION (PODMAN-FIRST) ==="

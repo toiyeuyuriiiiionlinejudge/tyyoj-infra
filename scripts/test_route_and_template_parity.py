@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+"""
+TYYOJ Route & Template Parity Matrix Verification Suite.
+Ensures 100% of audited legacy routes appear in `ROUTE_AND_TEMPLATE_PARITY.md`.
+"""
+
 import json
 import sys
 from pathlib import Path

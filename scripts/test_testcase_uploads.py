@@ -17,138 +17,42 @@ Verification suite #17 for Toi Yêu Yuri Online Judge (TYYOJ):
 
 import glob
 import io
-import json
+import glob
+import io
 import os
-import sys
-import urllib.error
 import urllib.request
-import uuid
 import zipfile
 
-API_BASE = "http://127.0.0.1/api/v2"
-ROOT_DIR = "/home/nomoka/projects/tyyoj"
+from test_common import (
+    API_BASE,
+    FORBIDDEN_LEAKS,
+    ROOT_DIR,
+    api_json,
+    assert_sanitized,
+    login,
+    post_multipart,
+    print_fail,
+    print_pass,
+)
+
 THEMIS_CODE = "TEST_THEMIS_DATA"
 CF_CODE = "TEST_CF_DATA"
 
-FORBIDDEN_LEAKS = [
-    "sqlx",
-    "postgres",
-    "traceback",
-    "stacktrace",
-    "panic at",
-    "constraint",
-    "syntax error",
-]
-
-
-def print_pass(msg):
-    print(f"  [PASS] {msg}")
-
-
-def print_fail(msg):
-    print(f"  [FAIL] {msg}")
-    sys.exit(1)
-
 
 def http_json(path, method="GET", data=None, token=None, expected_status=200):
-    url = f"{API_BASE}{path}"
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-
-    try:
-        with urllib.request.urlopen(req) as resp:
-            status = resp.status
-            raw = resp.read().decode("utf-8")
-            if expected_status is not None and status != expected_status:
-                print_fail(f"{method} {path} expected {expected_status}, got {status}: {raw}")
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                parsed["status_code"] = status
-            return parsed
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8")
-        if expected_status is None or e.code == expected_status:
-            try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict):
-                    parsed["status_code"] = e.code
-                return parsed
-            except Exception:
-                return {"raw": raw, "status_code": e.code}
-        print_fail(f"{method} {path} HTTP {e.code} (expected {expected_status}): {raw}")
-    except Exception as e:
-        print_fail(f"{method} {path} network error: {e}")
-
-
-def post_multipart(path, fields, files, token=None, expected_status=200):
-    boundary = f"----TyyojBoundary{uuid.uuid4().hex}"
-    chunks = []
-    for k, v in fields:
-        chunks.append(f"--{boundary}\r\n".encode())
-        chunks.append(f'Content-Disposition: form-data; name="{k}"\r\n\r\n'.encode())
-        chunks.append(str(v).encode("utf-8") + b"\r\n")
-    for field_name, filename, content_type, data_bytes in files:
-        chunks.append(f"--{boundary}\r\n".encode())
-        chunks.append(
-            f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'.encode()
-        )
-        chunks.append(f"Content-Type: {content_type}\r\n\r\n".encode())
-        chunks.append(data_bytes + b"\r\n")
-    chunks.append(f"--{boundary}--\r\n".encode())
-    body = b"".join(chunks)
-
-    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    req = urllib.request.Request(f"{API_BASE}{path}", data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req) as resp:
-            status = resp.status
-            raw = resp.read().decode("utf-8")
-            if expected_status is not None and status != expected_status:
-                print_fail(f"POST {path} expected {expected_status}, got {status}: {raw}")
-            parsed = json.loads(raw)
-            parsed["status_code"] = status
-            return parsed
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8")
-        if expected_status is None or e.code == expected_status:
-            try:
-                parsed = json.loads(raw)
-                parsed["status_code"] = e.code
-                return parsed
-            except Exception:
-                return {"raw": raw, "status_code": e.code}
-        print_fail(f"POST {path} HTTP {e.code} (expected {expected_status}): {raw}")
-    except Exception as e:
-        print_fail(f"POST {path} network error: {e}")
-
-
-def assert_sanitized(resp, ctx):
-    txt = json.dumps(resp).lower()
-    for term in FORBIDDEN_LEAKS:
-        if term in txt:
-            print_fail(f"Internal error term '{term}' leaked ({ctx}): {txt}")
-
-
-def login(username, password):
-    req = urllib.request.Request(
-        "http://127.0.0.1/api/auth/login",
-        data=json.dumps({"username": username, "password": password}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
+    """Send an API v2 request and inject `"status_code"` on dictionary replies."""
+    return api_json(
+        path,
+        method=method,
+        data=data,
+        token=token,
+        expected_status=expected_status,
+        include_status_code=True,
     )
-    with urllib.request.urlopen(req) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-        return data.get("token") or (data.get("data") or {}).get("token")
 
 
 def make_zip(entries):
+    """Construct an in-memory deflated ZIP archive from `{filename: content}` pairs."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, data in entries.items():

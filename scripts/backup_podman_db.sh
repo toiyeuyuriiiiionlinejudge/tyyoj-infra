@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Script: backup_podman_db.sh
+# Description: Dumps compressed PostgreSQL backups from the TYYOJ Podman DB container or host.
 set -e
 
 BACKUP_DIR="$HOME/backups/tyyoj"
