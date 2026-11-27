@@ -22,6 +22,8 @@ const ROUTES = [
   '/submissions',
   '/status',
   '/contests',
+  '/contest/tyyoj-round-1',
+  '/contests/create',
   '/rankings',
   '/organizations',
   '/blog',

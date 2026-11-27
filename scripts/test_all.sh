@@ -166,6 +166,11 @@ flush_rate_limits
 node "$SCRIPT_DIR/test_responsive_layout.mjs"
 echo ""
 
+# 24. Full Contest Subsystem (Hub, Detail View, Access Gating, Submission Limits, Admin Manager) (Port 80)
+flush_rate_limits
+python3 "$SCRIPT_DIR/test_contests_full.py"
+echo ""
+
 echo "=========================================================="
 echo "  ALL VERIFICATION TESTS PASSED SUCCESSFULLY ON PORT 80!  "
 echo "=========================================================="
