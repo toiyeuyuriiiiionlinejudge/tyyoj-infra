@@ -91,7 +91,22 @@ def main() -> None:
     for vec in vectors:
         if vec in json.dumps(comments_after):
             print_fail(f"XSS payload {vec!r} persisted in comments!")
-    print_pass("Comments reject all active script-injection vectors with HTTP 400 (0 persisted)")
+    clean_comment = api_json(
+        "/comments",
+        method="POST",
+        data={"problem_code": "aplusb", "body": f"Clean math comment $a + b$ ({suffix})"},
+        token=user_tok,
+        expected_status=201,
+    )
+    cid = clean_comment.get("id")
+    api_json(
+        f"/comments/{cid}",
+        method="PUT",
+        data={"problem_code": "aplusb", "body": '<img src=x onerror="alert(1)">'},
+        token=user_tok,
+        expected_status=400,
+    )
+    print_pass("Comments (POST & PUT) reject all active script-injection vectors with HTTP 400 (0 persisted)")
 
     # 2. Blog Posts (user + admin endpoints) reject active XSS vectors with 400
     for vec in vectors:
@@ -162,7 +177,36 @@ def main() -> None:
         token=user_tok,
         expected_status=200,
     )
-    print_pass("Profile bio rejects script injection (400) while preserving safe LaTeX & Markdown (200)")
+    # Contest clarifications/announcements, org settings, and problem updates block script injection
+    api_json(
+        "/contest/tyyoj-round-1/clarifications",
+        method="POST",
+        data={"question": "<script>alert(1)</script>"},
+        token=admin_tok,
+        expected_status=400,
+    )
+    api_json(
+        "/admin/contests/tyyoj-round-1/announcements",
+        method="POST",
+        data={"title": "Clean Announcement", "content": '<iframe src="https://evil.invalid"></iframe>'},
+        token=admin_tok,
+        expected_status=400,
+    )
+    api_json(
+        "/admin/problems/aplusb",
+        method="PUT",
+        data={"description": "<svg onload=alert(1)>"},
+        token=admin_tok,
+        expected_status=400,
+    )
+    api_json(
+        "/organization/vnoi/settings",
+        method="PUT",
+        data={"about": "[click](javascript:alert(1))"},
+        token=admin_tok,
+        expected_status=400,
+    )
+    print_pass("Profile bio, problems, orgs, and contest clarif/announcements reject script injection (400) while preserving math")
 
     # 5. Web GUI Judge Creation, Provisioning, Key Rotation, Deletion & RBAC
     api_json(
@@ -264,7 +308,21 @@ def main() -> None:
         print_fail(f"Old rotated judge key still accepted by bridge: {hs_stale}")
     if (hs_new.get("HandshakeResponse") or hs_new).get("status") != "OK":
         print_fail(f"New rotated judge key rejected by bridge: {hs_new}")
-    print_pass("Updated judge metadata and verified key rotation revokes previous key immediately")
+
+    # Toggle-block revokes bridge handshake until unblocked
+    blk = api_json(f"/admin/judge/{judge_name}/toggle-block", method="POST", token=admin_tok, expected_status=200)
+    if not blk.get("is_blocked"):
+        print_fail(f"Expected is_blocked=true after toggle-block: {blk}")
+    hs_blocked = bridge_handshake(judge_name, new_key)
+    if (hs_blocked.get("HandshakeResponse") or hs_blocked).get("status") != "ERROR":
+        print_fail(f"Blocked judge still accepted on Bridge: {hs_blocked}")
+    unblk = api_json(f"/admin/judge/{judge_name}/toggle-block", method="POST", token=admin_tok, expected_status=200)
+    if unblk.get("is_blocked"):
+        print_fail(f"Expected is_blocked=false after second toggle-block: {unblk}")
+    hs_unblocked = bridge_handshake(judge_name, new_key)
+    if (hs_unblocked.get("HandshakeResponse") or hs_unblocked).get("status") != "OK":
+        print_fail(f"Unblocked judge rejected on Bridge: {hs_unblocked}")
+    print_pass("Updated judge metadata, verified key rotation revocation, and verified block/unblock enforcement")
 
     # Delete judge cleanly
     api_json(f"/admin/judges/{jid}", method="DELETE", token=admin_tok, expected_status=200)

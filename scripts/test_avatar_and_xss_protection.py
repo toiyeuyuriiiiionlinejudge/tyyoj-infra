@@ -104,15 +104,40 @@ def main() -> None:
         print_fail(f"Expected 512x512 WebP bitstream, got {w}x{h}")
     print_pass(f"1200x800 PNG compressed cleanly to {w}x{h} WebP ({len(webp_bytes)} bytes) at {big_url}")
 
-    # 3. Verify avatar_url propagation across user endpoints
+    # 3. Verify avatar_url propagation across user and submission endpoints
     me = api_json("/auth/me", token=tok, expected_status=200).get("data", {})
     pub = api_json(f"/user/{uname}", token=tok, expected_status=200).get("data", {})
     ranks = api_json(f"/rankings?search={uname}", expected_status=200).get("data", [])
+    subs = api_json("/submissions?limit=5", expected_status=200).get("data", [])
     if me.get("avatar_url") != big_url or pub.get("avatar_url") != big_url:
         print_fail(f"avatar_url missing from /auth/me or /user/{uname}")
     if not any(u.get("username") == uname and u.get("avatar_url") == big_url for u in ranks):
         print_fail(f"avatar_url missing in /api/v2/rankings for {uname}: {ranks}")
-    print_pass("avatar_url exposed accurately across /auth/me, /user/:username, and /rankings")
+    if subs and "avatar_url" not in subs[0]:
+        print_fail(f"avatar_url key missing from /api/v2/submissions items: {subs[0]}")
+    print_pass("avatar_url exposed accurately across /auth/me, /user/:username, /rankings, and /submissions")
+
+    # 3b. Explicit crop coordinates (crop_x=100, crop_y=50, crop_size=300 on 800x400 PNG) -> exact 300x300 WebP
+    crop_png = make_png(800, 400, (59, 130, 246, 255))
+    up_crop = post_multipart(
+        "/user/settings/avatar",
+        fields=[("crop_x", "100"), ("crop_y", "50"), ("crop_size", "300")],
+        files=[("avatar", "crop.png", "image/png", crop_png)],
+        token=tok,
+        expected_status=200,
+    )
+    crop_url = up_crop.get("avatar_url", "")
+    st_crop, _, crop_bytes = http_raw("GET", crop_url)
+    st_big_old, _, _ = http_raw("GET", big_url)
+    if (
+        up_crop.get("width") != 300
+        or up_crop.get("height") != 300
+        or st_crop != 200
+        or parse_webp_dimensions(crop_bytes) != (300, 300)
+        or st_big_old != 404
+    ):
+        print_fail(f"Explicit square crop failed: res={up_crop}, st={st_crop}, old_evicted={st_big_old}")
+    print_pass("Explicit square crop coordinates (300x300) processed cleanly and evicted previous WebP")
 
     # 4. Smaller image (300x200) crops without upscaling -> 200x200 WebP, old file deleted
     small_png = make_png(300, 200, (16, 185, 129, 255))
@@ -123,10 +148,10 @@ def main() -> None:
         expected_status=200,
     )
     small_url = up_small.get("avatar_url", "")
-    if up_small.get("width") != 200 or up_small.get("height") != 200 or small_url == big_url:
+    if up_small.get("width") != 200 or up_small.get("height") != 200 or small_url == crop_url:
         print_fail(f"Expected 200x200 WebP without upscaling: {up_small}")
     st_small, _, small_bytes = http_raw("GET", small_url)
-    st_old, _, _ = http_raw("GET", big_url)
+    st_old, _, _ = http_raw("GET", crop_url)
     if st_small != 200 or parse_webp_dimensions(small_bytes) != (200, 200) or st_old != 404:
         print_fail(f"Replacement verification failed: small={st_small}, old={st_old}")
     print_pass("300x200 PNG cropped to 200x200 WebP without upscaling and evicted prior file")
