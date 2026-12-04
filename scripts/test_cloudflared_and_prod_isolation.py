@@ -117,23 +117,27 @@ def test_production_guards() -> None:
 
 
 def find_existing_nginx_container() -> tuple[str | None, list[str]]:
-    """Return running Nginx container name and its Podman networks if present."""
+    """Return running Nginx container name and its Podman networks if present (test-only under TYYOJ_ENV=test)."""
     ps = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=10)
     if ps.returncode != 0:
         return None, []
+    is_test = os.environ.get("TYYOJ_ENV", "").strip().lower() == "test"
     names = [n.strip() for n in ps.stdout.splitlines() if n.strip()]
-    for preferred in ("tyyoj-nginx-test", "tyyoj-nginx", "tyyoj-nginx-prod"):
-        if preferred in names:
+    preferred = ("tyyoj-nginx-test",) if is_test else ("tyyoj-nginx", "tyyoj-nginx-prod")
+    for name in preferred:
+        if name in names:
             insp = subprocess.run(
-                ["podman", "inspect", preferred, "--format", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"],
+                ["podman", "inspect", name, "--format", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"],
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
-            return preferred, [x for x in insp.stdout.split() if x]
+            return name, [x for x in insp.stdout.split() if x]
     for name in names:
         low = name.lower()
-        if "_tyyoj-nginx" in low or "-tyyoj-nginx" in low:
+        is_nginx = "_tyyoj-nginx" in low or "-tyyoj-nginx" in low
+        env_ok = ("test" in low or "probe" in low) if is_test else ("test" not in low and "probe" not in low)
+        if is_nginx and env_ok:
             insp = subprocess.run(
                 ["podman", "inspect", name, "--format", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"],
                 capture_output=True,

@@ -117,7 +117,11 @@ podman image exists localhost/tyyoj-judge:latest || { echo "ERROR: localhost/tyy
 echo "[ok] Verified localhost/tyyoj-judge:latest in active Podman store"
 
 echo "Starting infrastructure containers (postgres, redis)..."
-podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d postgres redis
+if podman container exists tyyoj-postgres-prod 2>/dev/null && podman container exists tyyoj-redis-prod 2>/dev/null; then
+  podman start tyyoj-postgres-prod tyyoj-redis-prod >/dev/null 2>&1 || true
+else
+  podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build --no-recreate postgres redis
+fi
 
 echo "Waiting for tyyoj-postgres-prod to be healthy..."
 for i in $(seq 1 60); do
@@ -157,8 +161,10 @@ podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-d
 echo "[ok] Production seed complete"
 
 # ── 8. Start full production stack ──────────────────────────────────────────
-echo "Starting full TYYOJ production stack..."
-podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d
+echo "Recreating application containers with newly built images..."
+podman rm -f tyyoj-nginx-prod tyyoj-judge-prod tyyoj-backend-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod >/dev/null 2>&1 || true
+podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build --no-deps \
+  tyyoj-backend tyyoj-judge tyyoj-realtime tyyoj-media tyyoj-docs nginx
 
 # ── 9. Wait for Nginx/Backend health & online judge on Port 7729 ──────────
 echo "Waiting for health check at http://localhost:7729/api/v2/health..."
