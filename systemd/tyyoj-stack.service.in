@@ -1,0 +1,27 @@
+[Unit]
+Description=Toi Yêu Yuri Online Judge (TYYOJ) Full Stack (Port 7729 Ingress)
+Documentation=file://@TYYOJ_INFRA_DIR@/docs/DEPLOYMENT.md
+@UNIT_WANTS_LINE@
+@UNIT_AFTER_LINE@
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=180
+KillMode=control-group
+Environment="HOME=@TARGET_HOME@"
+Environment="PATH=@TARGET_PATH@"
+Environment="TYYOJ_USER=@TYYOJ_USER@"
+Environment="TYYOJ_ROOT=@TYYOJ_ROOT@"
+Environment="TYYOJ_INFRA_DIR=@TYYOJ_INFRA_DIR@"
+Environment="TYYOJ_AUTOSTART_MODE=@AUTOSTART_MODE@"
+Environment="TYYOJ_PODMAN_SOCK=@PODMAN_SOCK@"
+WorkingDirectory=@TYYOJ_INFRA_DIR@
+ExecStart=/usr/bin/env bash "@TYYOJ_INFRA_DIR@/scripts/stack_autostart.sh" start --root-dir "@TYYOJ_ROOT@"
+ExecStartPost=/usr/bin/curl -fsS --retry 15 --retry-delay 2 http://127.0.0.1:7729/api/health
+ExecStop=/usr/bin/env bash "@TYYOJ_INFRA_DIR@/scripts/stack_autostart.sh" stop --root-dir "@TYYOJ_ROOT@"
+
+[Install]
+WantedBy=@WANTED_BY@

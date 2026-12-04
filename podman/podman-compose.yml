@@ -1,0 +1,236 @@
+# TYYOJ Podman Multi-Container Production Orchestration (Strictly Podman - Zero Docker)
+# Exposed ingress runs on Port 7729 with Redis-First caching/queueing and optional Cloudflared tunnel.
+networks:
+  tyyoj_net:
+    name: tyyoj-net
+    driver: bridge
+
+services:
+  postgres:
+    image: docker.io/library/postgres:17-alpine
+    container_name: tyyoj-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tyyoj
+      POSTGRES_USER: tyyoj
+      POSTGRES_PASSWORD: ${TYYOJ_PG_PASSWORD:-tyyoj_prod_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data:Z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tyyoj -d tyyoj"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2048M
+    networks:
+      - tyyoj_net
+
+  redis:
+    image: docker.io/library/redis:7.4-alpine
+    container_name: tyyoj-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data:Z
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+    networks:
+      - tyyoj_net
+
+  tyyoj-backend:
+    image: localhost/tyyoj-backend:latest
+    build:
+      context: ../../
+      dockerfile: tyyoj-infra/podman/Containerfile.backend
+    container_name: tyyoj-backend
+    restart: unless-stopped
+    security_opt:
+      - label=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TYYOJ_ENV: ${TYYOJ_ENV:-production}
+      TYYOJ_PORT: 7729
+      TYYOJ_API_PORT: 8000
+      TYYOJ_DATABASE_URL: postgres://tyyoj:${TYYOJ_PG_PASSWORD:-tyyoj_prod_password}@postgres:5432/tyyoj
+      TYYOJ_REDIS_URL: redis://redis:6379/0
+      TYYOJ_BRIDGE_PORT: 9999
+      TYYOJ_PROBLEMS_DIR: /var/problems
+      TYYOJ_MEDIA_DIR: /var/lib/tyyoj/media
+      TYYOJ_AVATARS_DIR: /var/lib/tyyoj/media/avatars
+      TYYOJ_BACKGROUNDS_DIR: /var/lib/tyyoj/media/backgrounds
+      TYYOJ_CLOUDFLARED_DIR: /var/cloudflared
+      CONTAINER_HOST: unix:///run/podman/podman.sock
+      TYYOJ_PODMAN_BIN: ${TYYOJ_PODMAN_BIN:-podman}
+      MEDIA_BASE_URL: ${MEDIA_BASE_URL:-http://localhost:7729}
+      TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime:3000/internal/broadcast
+      TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET:-tyyoj-internal-realtime-secret}
+      TYYOJ_SESSION_SECRET: ${TYYOJ_SESSION_SECRET:-tyyoj-prod-session-secret-change-me}
+    ports:
+      - "8000:8000"
+      - "9999:9999"
+    volumes:
+      - problems_data:/var/problems:Z
+      - media_data:/var/lib/tyyoj/media:Z
+      - cloudflared_data:/var/cloudflared:Z
+      - ${TYYOJ_PODMAN_SOCK:-/run/user/1000/podman/podman.sock}:/run/podman/podman.sock
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 2048M
+    networks:
+      - tyyoj_net
+
+  tyyoj-judge:
+    image: localhost/tyyoj-judge:latest
+    build:
+      context: ../../
+      dockerfile: tyyoj-infra/podman/Containerfile.judge
+    container_name: tyyoj-judge
+    restart: unless-stopped
+    depends_on:
+      - tyyoj-backend
+    cap_add:
+      - SYS_PTRACE
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=unconfined
+    environment:
+      TYYOJ_BRIDGE_HOST: tyyoj-backend
+      TYYOJ_BRIDGE_PORT: 9999
+      TYYOJ_JUDGE_NAME: tyyoj-judge-prod-1
+      TYYOJ_BRIDGE_AUTH_KEY: ${TYYOJ_BRIDGE_AUTH_KEY:-judge-secret-key-tyyoj}
+      TYYOJ_PROBLEMS_DIR: /var/problems
+    volumes:
+      - problems_data:/var/problems:ro,Z
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 4096M
+    networks:
+      - tyyoj_net
+
+  tyyoj-realtime:
+    image: localhost/tyyoj-realtime:latest
+    build:
+      context: ../../tyyoj-realtime
+      dockerfile: ../tyyoj-infra/podman/Containerfile.realtime
+    container_name: tyyoj-realtime
+    restart: unless-stopped
+    depends_on:
+      - redis
+    environment:
+      PORT: 3000
+      TYYOJ_ENV: ${TYYOJ_ENV:-production}
+      REDIS_URL: redis://redis:6379/0
+      TYYOJ_BACKEND_INTERNAL_URL: http://tyyoj-backend:8000
+      TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET:-tyyoj-internal-realtime-secret}
+    ports:
+      - "3000:3000"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+    networks:
+      - tyyoj_net
+
+  tyyoj-media:
+    image: localhost/tyyoj-media:latest
+    build:
+      context: ../../tyyoj-media
+      dockerfile: ../tyyoj-infra/podman/Containerfile.media
+    container_name: tyyoj-media
+    restart: unless-stopped
+    depends_on:
+      - redis
+    environment:
+      PORT: 8081
+      TYYOJ_ENV: ${TYYOJ_ENV:-production}
+      TYYOJ_REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8081:8081"
+    volumes:
+      - media_data:/var/lib/tyyoj/media:Z
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+    networks:
+      - tyyoj_net
+
+  tyyoj-docs:
+    image: localhost/tyyoj-docs:latest
+    build:
+      context: ../../tyyoj-docs
+      dockerfile: ../tyyoj-infra/podman/Containerfile.docs
+    container_name: tyyoj-docs
+    restart: unless-stopped
+    ports:
+      - "8082:80"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 256M
+    networks:
+      - tyyoj_net
+
+  nginx:
+    image: docker.io/library/nginx:1.27-alpine
+    container_name: tyyoj-nginx
+    restart: unless-stopped
+    depends_on:
+      - tyyoj-backend
+      - tyyoj-realtime
+      - tyyoj-media
+      - tyyoj-docs
+    ports:
+      - "7729:7729"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro,Z
+      - ../../tyyoj-frontend/dist:/srv/tyyoj/frontend/dist:ro,Z
+      - ../../tyyoj-docs/docs:/srv/tyyoj/docs:ro,Z
+      - ../../tyyoj-backend/assets:/srv/tyyoj/backend/assets:ro,Z
+      - ../../tyyoj-frontend/public/logo.webp:/srv/tyyoj/frontend/public/logo.webp:ro,Z
+      - ../../tyyoj-frontend/public/favicon.ico:/srv/tyyoj/frontend/public/favicon.ico:ro,Z
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7729/api/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 512M
+    networks:
+      - tyyoj_net
+
+volumes:
+  pg_data:
+  redis_data:
+  problems_data:
+  media_data:
+  cloudflared_data:

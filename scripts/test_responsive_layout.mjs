@@ -1,0 +1,719 @@
+#!/usr/bin/env node
+/**
+ * @file End-to-end Chrome/Chromium BiDi layout audit verifying zero horizontal
+ * overflow and single-line Navbar layout across desktop, tablet, and mobile viewports.
+ */
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const BASE_URL = (process.env.TYYOJ_BASE_URL || 'http://127.0.0.1:7729').replace(/\/+$/, '');
+const VIEWPORTS = [
+  { name: 'desktop-1440', width: 1440, height: 900 },
+  { name: 'laptop-1280', width: 1280, height: 800 },
+  { name: 'tablet-1024', width: 1024, height: 768 },
+  { name: 'tablet-768', width: 768, height: 1024 },
+  { name: 'mobile-390', width: 390, height: 844 },
+];
+
+const ROUTES = [
+  '/',
+  '/problems',
+  '/problem/aplusb',
+  '/liveide',
+  '/submissions',
+  '/status',
+  '/contests',
+  '/contest/tyyoj-round-1',
+  '/contests/create',
+  '/rankings',
+  '/organizations',
+  '/blog',
+  '/blog/welcome-to-tyyoj',
+  '/settings',
+  '/admin',
+];
+
+function extractBiDiValue(val) {
+  if (!val || typeof val !== 'object') return val;
+  if (val.type === 'undefined' || val.type === 'null') return null;
+  if (val.type === 'string' || val.type === 'number' || val.type === 'boolean') return val.value;
+  if (val.type === 'array') return (val.value || []).map(extractBiDiValue);
+  if (val.type === 'object') {
+    const out = {};
+    for (const [k, v] of val.value || []) {
+      out[k] = extractBiDiValue(v);
+    }
+    return out;
+  }
+  return val.value ?? null;
+}
+
+class BiDiClient {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.consoleErrors = [];
+  }
+
+  async connect() {
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', reject, { once: true });
+    });
+    this.ws.addEventListener('message', (evt) => {
+      const msg = JSON.parse(evt.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.type === 'error') {
+          reject(new Error(`${msg.error}: ${msg.message}`));
+        } else {
+          resolve(msg.result);
+        }
+      } else if (msg.method === 'log.entryAdded') {
+        const entry = msg.params;
+        if (entry && entry.level === 'error') {
+          const text = entry.text || '';
+          // Ignore deliberate API probe logs if any, flag unexpected UI runtime errors
+          if (!text.includes('401')) {
+            this.consoleErrors.push(text);
+          }
+        }
+      }
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`BiDi timeout on ${method}`));
+      }, 20000);
+      this.pending.set(id, {
+        resolve: (res) => {
+          clearTimeout(timer);
+          resolve(res);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evalJs(context, fnOrExpr) {
+    const res = await this.send('script.evaluate', {
+      expression: fnOrExpr,
+      target: { context },
+      awaitPromise: true,
+    });
+    if (res.type === 'exception') {
+      throw new Error(`Page JS exception: ${res.exceptionDetails?.text}`);
+    }
+    return extractBiDiValue(res.result);
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+async function startFirefoxBiDi() {
+  const port = 9300 + Math.floor(Math.random() * 500);
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tyyoj-ff-'));
+  const proc = spawn(
+    'firefox',
+    ['--headless', '--no-remote', '-profile', profileDir, '--remote-debugging-port', String(port), 'about:blank'],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  let wsUrl = null;
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Firefox WebDriver BiDi startup timeout')), 15000);
+    const onData = (chunk) => {
+      const s = chunk.toString('utf8');
+      const m = s.match(/ws:\/\/127\.0\.0\.1:\d+/);
+      if (m) {
+        wsUrl = `${m[0]}/session`;
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    proc.stdout.on('data', onData);
+    proc.stderr.on('data', onData);
+    proc.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Firefox exited early with code ${code}`));
+    });
+  });
+
+  return { proc, profileDir, wsUrl };
+}
+
+async function loginAdmin() {
+  const res = await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'admin' }),
+  });
+  assert.equal(res.status, 200, `Admin login expected 200, got ${res.status}`);
+  const data = await res.json();
+  assert.ok(data.token, 'Expected admin session token');
+  return data.token;
+}
+
+async function main() {
+  console.log('==========================================================');
+  console.log('   TYYOJ HEADLESS VIEWPORT & OVERFLOW VERIFICATION SUITE   ');
+  console.log('==========================================================');
+
+  const adminToken = await loginAdmin();
+  const { proc, profileDir, wsUrl } = await startFirefoxBiDi();
+  const bidi = new BiDiClient(wsUrl);
+
+  try {
+    await bidi.connect();
+    await bidi.send('session.new', { capabilities: {} });
+    await bidi.send('session.subscribe', { events: ['log.entryAdded'] });
+
+    const tree = await bidi.send('browsingContext.getTree', {});
+    const ctx = tree.contexts[0].context;
+
+    // Seed session token and Vietnamese locale (wider strings) on origin first
+    await bidi.send('browsingContext.setViewport', { context: ctx, viewport: { width: 1440, height: 900 } });
+    await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/`, wait: 'complete' });
+    await bidi.evalJs(ctx, `document.fonts ? document.fonts.ready : true`);
+    await bidi.evalJs(
+      ctx,
+      `(() => {
+        localStorage.setItem('tyyoj_token', ${JSON.stringify(adminToken)});
+        localStorage.setItem('tyyoj-lang', 'vi');
+        return true;
+      })()`
+    );
+
+    // Reload so AuthContext + I18nContext initialize authenticated state
+    await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/`, wait: 'complete' });
+    await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 700)).then(() => (document.fonts ? document.fonts.ready : true))`);
+
+    for (const lang of ['vi', 'en']) {
+      await bidi.evalJs(ctx, `(() => { localStorage.setItem('tyyoj-lang', '${lang}'); return true; })()`);
+
+      for (const vp of VIEWPORTS) {
+        await bidi.send('browsingContext.setViewport', {
+          context: ctx,
+          viewport: { width: vp.width, height: vp.height },
+        });
+
+        for (const route of ROUTES) {
+          // Run full 12 routes for 'vi' (longest text) and key layout routes for 'en'
+          if (lang === 'en' && !['/', '/admin', '/problems', '/settings'].includes(route)) {
+            continue;
+          }
+          await bidi.send('browsingContext.navigate', {
+            context: ctx,
+            url: `${BASE_URL}${route}`,
+            wait: 'complete',
+          });
+          // Wait briefly for lazy routes, font loads, and fetch rendering
+          await bidi.evalJs(
+            ctx,
+            `new Promise((r) => setTimeout(r, 450)).then(() => document.fonts ? document.fonts.ready : true)`
+          );
+
+          const metrics = await bidi.evalJs(
+            ctx,
+            `(() => {
+              const docSw = document.documentElement.scrollWidth;
+              const innerW = window.innerWidth;
+              const bodyTextLen = (document.body.innerText || '').trim().length;
+
+              // Check visible nav items inside header <nav>
+              const navItems = Array.from(document.querySelectorAll('header nav a, header nav button')).filter((el) => {
+                const r = el.getBoundingClientRect();
+                const cs = getComputedStyle(el);
+                return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
+              });
+
+              const wrappedNavItems = [];
+              const navRowTops = [];
+              const clippedNavItems = [];
+              for (const el of navItems) {
+                const r = el.getBoundingClientRect();
+                navRowTops.push(Math.round(r.top));
+                if (r.height > 44) {
+                  wrappedNavItems.push({ text: el.textContent.trim(), height: r.height });
+                }
+                if (r.right > innerW + 1 || r.left < -1) {
+                  clippedNavItems.push({ text: el.textContent.trim(), left: r.left, right: r.right });
+                }
+              }
+
+              // Check right-side user controls didn't wrap or clip
+              const rightControls = Array.from(document.querySelectorAll('header > div > div:last-child a, header > div > div:last-child button')).filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+              });
+              const clippedRight = rightControls
+                .filter((el) => el.getBoundingClientRect().right > innerW + 1)
+                .map((el) => el.textContent.trim() || el.getAttribute('aria-label') || 'btn');
+
+              // Check pairwise horizontal overlap between visible header items (brand, nav items, right controls)
+              const headerEls = [
+                document.querySelector('header a[href="/"]'),
+                ...navItems,
+                ...rightControls,
+              ].filter((el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const cs = getComputedStyle(el);
+                return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
+              });
+              headerEls.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+              const overlappingHeaderItems = [];
+              for (let i = 0; i + 1 < headerEls.length; i += 1) {
+                const ra = headerEls[i].getBoundingClientRect();
+                const rb = headerEls[i + 1].getBoundingClientRect();
+                if (ra.right > rb.left + 1 && Math.abs(ra.top - rb.top) < 20) {
+                  overlappingHeaderItems.push({
+                    a: headerEls[i].textContent.trim() || headerEls[i].getAttribute('aria-label') || 'elA',
+                    b: headerEls[i + 1].textContent.trim() || headerEls[i + 1].getAttribute('aria-label') || 'elB',
+                    overlapPx: Math.round(ra.right - rb.left),
+                  });
+                }
+              }
+
+              // Check /admin tabs clipping if on /admin (left glass sidebar or top horizontal strip)
+              const adminTabButtons = Array.from(
+                document.querySelectorAll('main aside button, main nav[aria-label] button, main button')
+              ).filter((el) => {
+                const r = el.getBoundingClientRect();
+                const parent = el.parentElement;
+                if (r.width <= 0 || !parent) return false;
+                if (el.closest('aside[data-admin-sidebar="true"]')) return true;
+                return parent.className.includes('border-b') && parent.className.includes('flex');
+              });
+              const clippedAdminTabs = adminTabButtons
+                .filter((el) => {
+                  const r = el.getBoundingClientRect();
+                  return r.right > innerW + 1 || r.left < -1;
+                })
+                .map((el) => el.textContent.trim());
+
+              return {
+                docSw,
+                innerW,
+                bodyTextLen,
+                navCount: navItems.length,
+                wrappedNavItems,
+                clippedNavItems,
+                navDistinctTops: [...new Set(navRowTops)],
+                clippedRight,
+                overlappingHeaderItems,
+                adminTabCount: adminTabButtons.length,
+                clippedAdminTabs,
+              };
+            })()`
+          );
+
+          assert.ok(metrics.bodyTextLen > 0, `${lang} ${vp.name} ${route}: empty body`);
+          assert.ok(
+            metrics.docSw <= metrics.innerW,
+            `${lang} ${vp.name} ${route}: horizontal overflow scrollWidth=${metrics.docSw} > innerWidth=${metrics.innerW}`
+          );
+          assert.equal(
+            metrics.wrappedNavItems.length,
+            0,
+            `${lang} ${vp.name} ${route}: wrapped nav items: ${JSON.stringify(metrics.wrappedNavItems)}`
+          );
+          assert.equal(
+            metrics.clippedNavItems.length,
+            0,
+            `${lang} ${vp.name} ${route}: clipped nav items: ${JSON.stringify(metrics.clippedNavItems)}`
+          );
+          assert.equal(
+            metrics.clippedRight.length,
+            0,
+            `${lang} ${vp.name} ${route}: clipped right controls: ${JSON.stringify(metrics.clippedRight)}`
+          );
+          assert.equal(
+            metrics.overlappingHeaderItems.length,
+            0,
+            `${lang} ${vp.name} ${route}: overlapping header items: ${JSON.stringify(metrics.overlappingHeaderItems)}`
+          );
+
+          if (vp.width >= 1024) {
+            const topSpread =
+              metrics.navDistinctTops.length > 0
+                ? Math.max(...metrics.navDistinctTops) - Math.min(...metrics.navDistinctTops)
+                : 0;
+            assert.ok(
+              topSpread <= 8,
+              `${lang} ${vp.name} ${route}: navbar wrapped onto multiple rows (tops=${JSON.stringify(metrics.navDistinctTops)})`
+            );
+          }
+          if (vp.width >= 1024) {
+            assert.ok(
+              metrics.navCount >= 6,
+              `${lang} ${vp.name} ${route}: expected streamlined 6 desktop nav items visible at >=1024px, got ${metrics.navCount}`
+            );
+          }
+          if (route === '/admin') {
+            assert.ok(
+              metrics.adminTabCount >= 9,
+              `${lang} ${vp.name} /admin: expected admin tabs rendered, got ${metrics.adminTabCount}`
+            );
+            assert.equal(
+              metrics.clippedAdminTabs.length,
+              0,
+              `${lang} ${vp.name} /admin: clipped admin tabs: ${JSON.stringify(metrics.clippedAdminTabs)}`
+            );
+          }
+        }
+        console.log(`  [PASS] Viewport ${vp.width}x${vp.height} (${lang}) zero overflow & single-line header verified.`);
+      }
+    }
+
+    // Interactive check: "Cộng đồng / Community" dropdown at 1024x768, Avatar dropdown, and mobile drawer at 390x844
+    await bidi.send('browsingContext.setViewport', { context: ctx, viewport: { width: 1024, height: 768 } });
+    await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/`, wait: 'complete' });
+    await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 350))`);
+    const communityResult = await bidi.evalJs(
+      ctx,
+      `new Promise((resolve) => {
+        const commBtn = Array.from(document.querySelectorAll('header nav button')).find((b) =>
+          /^(Community|Cộng đồng)$/i.test((b.textContent || '').trim())
+        );
+        if (!commBtn) { resolve({ ok: false, reason: 'Community dropdown button missing at 1024px' }); return; }
+        commBtn.click();
+        setTimeout(() => {
+          const links = Array.from(document.querySelectorAll('header nav [data-community-menu="true"] a')).map((a) => a.getAttribute('href'));
+          const overflow = document.documentElement.scrollWidth > window.innerWidth;
+          resolve({
+            ok: links.includes('/organizations') && links.includes('/blog') && links.includes('/about') && links.includes('/status') && !overflow,
+            links,
+            overflow,
+          });
+        }, 80);
+      })`
+    );
+    assert.ok(communityResult.ok, `1024px Community dropdown check failed: ${JSON.stringify(communityResult)}`);
+
+    await bidi.send('browsingContext.setViewport', { context: ctx, viewport: { width: 390, height: 844 } });
+    await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 250))`);
+    const drawerResult = await bidi.evalJs(
+      ctx,
+      `new Promise((resolve) => {
+        const menuBtn = Array.from(document.querySelectorAll('header button')).find((b) =>
+          /Navigation|Điều hướng/i.test(b.getAttribute('aria-label') || '')
+        );
+        if (!menuBtn) { resolve({ ok: false, reason: 'Mobile menu toggle missing at 390px' }); return; }
+        menuBtn.click();
+        setTimeout(() => {
+          const drawerLinks = Array.from(document.querySelectorAll('header > div:last-child a')).map((a) => a.getAttribute('href'));
+          const overflow = document.documentElement.scrollWidth > window.innerWidth;
+          resolve({ ok: drawerLinks.includes('/organizations') && drawerLinks.includes('/admin') && drawerLinks.includes('/settings') && !overflow, drawerLinks, overflow });
+        }, 80);
+      })`
+    );
+    assert.ok(drawerResult.ok, `390px mobile drawer check failed: ${JSON.stringify(drawerResult)}`);
+    console.log('  [PASS] Interactive Community dropdown (1024px) & mobile slide-down drawer (390px) verified.');
+
+    // Verify self-hosted CTOJ serif display typography and frosted glass Sample section at 1440px
+    await bidi.send('browsingContext.setViewport', { context: ctx, viewport: { width: 1440, height: 900 } });
+    await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/problem/aplusb`, wait: 'complete' });
+    await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 450))`);
+    const uiAudit = await bidi.evalJs(
+      ctx,
+      `(() => {
+        const bodyFont = getComputedStyle(document.body).fontFamily || '';
+        const h1 = document.querySelector('main h1');
+        const h1Font = h1 ? getComputedStyle(h1).fontFamily || '' : '';
+        const brandEl = document.querySelector('header a[href="/"] .font-display');
+        const brandFont = brandEl ? getComputedStyle(brandEl).fontFamily || '' : '';
+        const sampleSection = document.querySelector('section[data-sample-io="true"]');
+        const sampleStyle = sampleSection ? getComputedStyle(sampleSection) : null;
+        const sampleBg = sampleStyle ? sampleStyle.backgroundColor : '';
+        const sampleBlur = sampleStyle ? (sampleStyle.backdropFilter || sampleStyle.webkitBackdropFilter || '') : '';
+        const sampleHeadings = sampleSection
+          ? Array.from(sampleSection.querySelectorAll('h2, h3, div')).filter((el) => /^(Ví dụ mẫu|Sample Testcases)$/i.test((el.textContent || '').trim())).length
+          : 0;
+        return { bodyFont, h1Font, brandFont, hasSampleSection: Boolean(sampleSection), sampleBg, sampleBlur, sampleHeadings };
+      })()`
+    );
+    assert.ok(uiAudit.bodyFont.includes('Be Vietnam Pro'), `Expected Be Vietnam Pro on body, got ${uiAudit.bodyFont}`);
+    assert.ok(uiAudit.h1Font.includes('Playfair Display'), `Expected Playfair Display on h1, got ${uiAudit.h1Font}`);
+    assert.ok(uiAudit.brandFont.includes('Playfair Display'), `Expected Playfair Display on Navbar brand, got ${uiAudit.brandFont}`);
+    assert.ok(uiAudit.hasSampleSection, 'Missing frosted glass Sample section[data-sample-io="true"] on /problem/aplusb');
+    assert.ok(uiAudit.sampleBg && uiAudit.sampleBg !== 'rgba(0, 0, 0, 0)', `Expected frosted background on sample section, got ${uiAudit.sampleBg}`);
+    assert.ok(uiAudit.sampleBlur && uiAudit.sampleBlur.includes('blur'), `Expected backdrop-blur on sample section, got ${uiAudit.sampleBlur}`);
+    assert.equal(uiAudit.sampleHeadings, 1, `Expected single deduplicated sample header label, found ${uiAudit.sampleHeadings}`);
+    console.log('  [PASS] CTOJ serif display typography (Playfair Display / Be Vietnam Pro) & frosted glass Sample panel verified in Chromium.');
+
+    // Verify :::hidden, ::: hidden, and \hidden{...} live rendering, zero layout gap, copyability,
+    // Admin Editor '+ Dòng ẩn' button, Preview badge, and DOMPurify XSS stripping in compiled app.
+    const hiddenProbCode = `HIDDENCOPYTEST_${Date.now() % 100000}`;
+    try {
+      const createRes = await fetch(`${BASE_URL}/api/v2/admin/problems`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          code: hiddenProbCode,
+          name: 'Hidden Directive Test',
+          is_public: true,
+          description: [
+            'Đoạn một trước khối ẩn với công thức $a_1 + b_1$.',
+            '',
+            ':::hidden',
+            'Nội dung ẩn block một.',
+            'Dòng hai trong khối ẩn.',
+            ':::',
+            '',
+            '::: hidden',
+            'Nội dung ẩn có khoảng trắng sau ba chấm.',
+            ':::',
+            '',
+            'Đoạn hai có \\hidden{nội dung ẩn inline và $x^2$} cùng $\\sum_{i=1}^n i$.',
+          ].join('\n'),
+        }),
+      });
+      assert.equal(createRes.status, 200, `Expected 200 creating ephemeral hidden directive test problem, got ${createRes.status}`);
+
+      await bidi.evalJs(ctx, `(() => { localStorage.setItem('tyyoj-lang', 'vi'); return true; })()`);
+      await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/problem/${hiddenProbCode}`, wait: 'complete' });
+      await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 500)).then(() => document.fonts ? document.fonts.ready : true)`);
+
+      const liveHiddenAudit = await bidi.evalJs(
+        ctx,
+        `(() => {
+          const md = document.querySelector('main .tyyoj-markdown');
+          if (!md) return { ok: false, reason: 'Missing .tyyoj-markdown container' };
+          const isPreview = md.classList.contains('tyyoj-markdown-preview');
+          const spans = Array.from(md.querySelectorAll('span.tyyoj-hidden-copy[data-hidden-copy="true"]'));
+          const spanStyles = spans.map((el) => {
+            const cs = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return {
+              display: cs.display,
+              visibility: cs.visibility,
+              opacity: cs.opacity,
+              fontSize: cs.fontSize,
+              userSelect: cs.userSelect || cs.MozUserSelect || cs.webkitUserSelect || '',
+              parentTag: el.parentElement ? el.parentElement.tagName : '',
+              hasPreviewLabel: el.hasAttribute('data-hidden-label'),
+              height: r.height,
+            };
+          });
+          const paras = Array.from(md.querySelectorAll('p'));
+          const emptyParas = paras.filter((p) => p.textContent.trim() === '' && p.children.length === 0).length;
+          const pGap = paras.length >= 2 ? Math.round(paras[1].getBoundingClientRect().top - paras[0].getBoundingClientRect().bottom) : -1;
+          const katexCount = md.querySelectorAll('.katex').length;
+
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(md);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          const copiedText = sel.toString();
+          sel.removeAllRanges();
+
+          return { ok: true, isPreview, count: spans.length, spanStyles, paraCount: paras.length, emptyParas, pGap, katexCount, copiedText };
+        })()`
+      );
+
+      assert.ok(liveHiddenAudit.ok, liveHiddenAudit.reason);
+      assert.equal(liveHiddenAudit.isPreview, false, 'Live problem view must NOT enable preview class');
+      assert.equal(liveHiddenAudit.count, 3, `Expected 3 hidden spans on live page, got ${JSON.stringify(liveHiddenAudit)}`);
+      assert.equal(liveHiddenAudit.emptyParas, 0, `Blank lines around :::hidden created ${liveHiddenAudit.emptyParas} empty <p> elements`);
+      assert.ok(liveHiddenAudit.pGap >= 0 && liveHiddenAudit.pGap <= 20, `Expected collapsed paragraph gap without :::hidden spacing inflation, got ${liveHiddenAudit.pGap}px`);
+      assert.ok(liveHiddenAudit.katexCount >= 3, `Expected KaTeX math intact around hidden directives, got ${liveHiddenAudit.katexCount}`);
+      for (const st of liveHiddenAudit.spanStyles) {
+        assert.notEqual(st.display, 'none', 'Live hidden span must never use display:none');
+        assert.notEqual(st.visibility, 'hidden', 'Live hidden span must never use visibility:hidden');
+        assert.equal(st.opacity, '0', 'Live hidden span must have opacity 0');
+        assert.ok(st.userSelect.includes('text'), `Expected user-select: text on hidden span, got ${st.userSelect}`);
+        assert.equal(st.hasPreviewLabel, false, 'Live hidden span must not carry preview label attribute');
+      }
+      assert.equal(liveHiddenAudit.spanStyles[0].parentTag, 'DIV', 'First block :::hidden must unwrap out of <p>');
+      assert.equal(liveHiddenAudit.spanStyles[1].parentTag, 'DIV', 'Second block ::: hidden must unwrap out of <p>');
+      assert.equal(liveHiddenAudit.spanStyles[2].parentTag, 'P', 'Inline \\hidden{...} must remain inline inside <p>');
+      for (const needle of [
+        'Nội dung ẩn block một.',
+        'Dòng hai trong khối ẩn.',
+        'Nội dung ẩn có khoảng trắng sau ba chấm.',
+        'nội dung ẩn inline',
+      ]) {
+        assert.ok(
+          liveHiddenAudit.copiedText.includes(needle),
+          `Expected selection copy text to include '${needle}', got: ${liveHiddenAudit.copiedText}`
+        );
+      }
+      console.log('  [PASS] Live :::hidden, ::: hidden, and \\hidden{...} copyability, KaTeX safety, and zero layout gap verified.');
+
+      // Verify Admin Problem Editor '+ Dòng ẩn' button, Preview badge & DOMPurify XSS stripping
+      await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/admin`, wait: 'complete' });
+      await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 450))`);
+      await bidi.evalJs(
+        ctx,
+        `(() => {
+          const tabBtn = Array.from(document.querySelectorAll('aside[data-admin-sidebar="true"] button')).find((b) =>
+            /Bài tập|Problems/i.test((b.textContent || '').trim())
+          );
+          if (!tabBtn) throw new Error('Problems tab button not found in /admin sidebar');
+          tabBtn.click();
+          return true;
+        })()`
+      );
+      await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 350))`);
+      await bidi.evalJs(
+        ctx,
+        `(() => {
+          const addBtn = Array.from(document.querySelectorAll('main button')).find((b) =>
+            /Thêm bài tập|Add Problem|Tạo bài tập|Create Problem/i.test((b.textContent || '').trim())
+          );
+          if (!addBtn) throw new Error('Add Problem button not found in /admin Problems tab');
+          addBtn.click();
+          return true;
+        })()`
+      );
+      await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 350))`);
+
+      const editorAudit = await bidi.evalJs(
+        ctx,
+        `new Promise((resolve, reject) => {
+          const hiddenBtn = document.querySelector('button[data-directive-action="editor.insert_hidden_line"]');
+          const spoilerBtn = document.querySelector('button[data-directive-action="editor.insert_spoiler"]');
+          if (!hiddenBtn || !spoilerBtn) {
+            reject(new Error('Missing + Dòng ẩn or + Gợi ý ẩn toolbar button'));
+            return;
+          }
+          const siblingOrderOk = spoilerBtn.nextElementSibling === hiddenBtn;
+          const hiddenBtnLabel = (hiddenBtn.textContent || '').trim();
+          const ta = hiddenBtn.closest('.rounded-2xl')?.querySelector('textarea');
+          if (!ta) { reject(new Error('Editor textarea not found')); return; }
+
+          const nativeSet = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+          // Clear and click + Dòng ẩn without selection -> template insert
+          nativeSet.call(ta, '');
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          setTimeout(() => {
+            ta.setSelectionRange(0, 0);
+            hiddenBtn.click();
+            setTimeout(() => {
+              const templateInserted = ta.value;
+              // Test wrapping selected text
+              nativeSet.call(ta, 'Trước Văn bản chọn Sau');
+              ta.dispatchEvent(new Event('input', { bubbles: true }));
+              setTimeout(() => {
+                ta.setSelectionRange(6, 18);
+                hiddenBtn.click();
+                setTimeout(() => {
+                  const wrappedInserted = ta.value;
+                  // Test preview tab + DOMPurify stripping of <script> and onerror inside :::hidden & \hidden{}
+                  const xssMd = [
+                    'Đoạn thử xem trước.',
+                    '',
+                    ':::hidden',
+                    'Text hợp lệ <script>window.__tyyojHiddenXss = true;</script> sau script.',
+                    ':::',
+                    '',
+                    'Giữa dòng \\\\hidden{ẩn inline <img src="x" onerror="window.__tyyojHiddenImgXss = true"> ok}.',
+                  ].join('\\n');
+                  nativeSet.call(ta, xssMd);
+                  ta.dispatchEvent(new Event('input', { bubbles: true }));
+                  setTimeout(() => {
+                    const previewTab = Array.from(ta.closest('.rounded-2xl').querySelectorAll('button')).find((b) =>
+                      /Xem trước|Preview/i.test((b.textContent || '').trim())
+                    );
+                    if (!previewTab) { reject(new Error('Preview tab not found in editor')); return; }
+                    previewTab.click();
+                    setTimeout(() => {
+                      const mdPrev = document.querySelector('.tyyoj-markdown.tyyoj-markdown-preview');
+                      const prevSpans = mdPrev ? Array.from(mdPrev.querySelectorAll('span.tyyoj-hidden-copy[data-hidden-copy="true"]')) : [];
+                      const firstSpan = prevSpans[0];
+                      const firstCs = firstSpan ? getComputedStyle(firstSpan) : null;
+                      resolve({
+                        siblingOrderOk,
+                        hiddenBtnLabel,
+                        templateInserted,
+                        wrappedInserted,
+                        hasPreviewContainer: Boolean(mdPrev),
+                        prevSpanCount: prevSpans.length,
+                        firstOpacity: firstCs ? firstCs.opacity : '',
+                        firstBorderStyle: firstCs ? firstCs.borderTopStyle : '',
+                        firstLabel: firstSpan ? firstSpan.getAttribute('data-hidden-label') : '',
+                        scriptCount: mdPrev ? mdPrev.querySelectorAll('script').length : -1,
+                        xssTriggered: Boolean(window.__tyyojHiddenXss || window.__tyyojHiddenImgXss),
+                        previewText: prevSpans.map((s) => s.textContent).join(' | '),
+                      });
+                    }, 120);
+                  }, 50);
+                }, 50);
+              }, 50);
+            }, 50);
+          }, 50);
+        })`
+      );
+
+      assert.ok(editorAudit.siblingOrderOk, 'Expected + Dòng ẩn button right next to + Gợi ý ẩn');
+      assert.equal(editorAudit.hiddenBtnLabel, '+ Dòng ẩn', `Unexpected button label: ${editorAudit.hiddenBtnLabel}`);
+      assert.ok(
+        editorAudit.templateInserted.includes(':::hidden\nDòng văn bản ẩn (không hiển thị nhưng vẫn giữ lại khi sao chép).\n:::'),
+        `Unexpected template insert: ${editorAudit.templateInserted}`
+      );
+      assert.ok(
+        editorAudit.wrappedInserted.includes(':::hidden\nVăn bản chọn\n:::'),
+        `Expected selected text wrapped in :::hidden, got: ${editorAudit.wrappedInserted}`
+      );
+      assert.ok(editorAudit.hasPreviewContainer, 'Expected .tyyoj-markdown-preview in editor Preview tab');
+      assert.equal(editorAudit.prevSpanCount, 2, `Expected 2 hidden preview spans, got ${editorAudit.prevSpanCount}`);
+      assert.equal(editorAudit.firstOpacity, '1', `Expected visible preview pill (opacity 1), got ${editorAudit.firstOpacity}`);
+      assert.equal(editorAudit.firstBorderStyle, 'dashed', `Expected dashed border in preview, got ${editorAudit.firstBorderStyle}`);
+      assert.equal(editorAudit.firstLabel, 'Ẩn khi hiển thị (vẫn copy được)', `Unexpected preview label: ${editorAudit.firstLabel}`);
+      assert.equal(editorAudit.scriptCount, 0, 'Expected zero <script> elements inside preview DOM');
+      assert.equal(editorAudit.xssTriggered, false, 'DOMPurify failed to strip script/onerror inside hidden directive');
+      assert.ok(editorAudit.previewText.includes('Text hợp lệ') && !editorAudit.previewText.includes('<script>'), `Expected clean text without script payload, got ${editorAudit.previewText}`);
+      console.log('  [PASS] Admin Editor "+ Dòng ẩn" button, Preview pill badge, and DOMPurify XSS sanitization verified.');
+    } finally {
+      await fetch(`${BASE_URL}/api/v2/admin/problems/${hiddenProbCode}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }).catch(() => {});
+    }
+
+    assert.equal(
+      bidi.consoleErrors.length,
+      0,
+      `Unexpected browser runtime errors: ${JSON.stringify(bidi.consoleErrors)}`
+    );
+    console.log('  [PASS] Zero browser console/runtime errors across all routes & viewports.');
+    console.log('\nALL HEADLESS VIEWPORT & OVERFLOW CHECKS PASSED ON PORT 80!');
+  } finally {
+    bidi.close();
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+    await fs.rm(profileDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+main().catch((err) => {
+  console.error('RESPONSIVE LAYOUT TEST FAILED:', err);
+  process.exit(1);
+});

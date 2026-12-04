@@ -1,0 +1,21 @@
+# Copy .env.production.example to ~/.config/tyyoj/prod.env with real secrets before starting.
+[Container]
+ContainerName=tyyoj-backend
+Image=localhost/tyyoj-backend:latest
+PublishPort=9999:9999
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,size=512m
+DropCapability=ALL
+Environment=TYYOJ_ENV=production TYYOJ_PORT=7729 TYYOJ_API_PORT=8000 TYYOJ_LOG_FORMAT=json TYYOJ_REDIS_URL=redis://tyyoj-redis:6379/0 TYYOJ_BRIDGE_PORT=9999 TYYOJ_PROBLEMS_DIR=/var/problems TYYOJ_MEDIA_DIR=/var/lib/tyyoj/media TYYOJ_AVATARS_DIR=/var/lib/tyyoj/media/avatars TYYOJ_UPLOAD_TMP_DIR=/tmp/tyyoj_uploads TYYOJ_CLOUDFLARED_DIR=/var/lib/tyyoj/cloudflared TYYOJ_CLOUDFLARED_NETWORK=tyyoj-net TYYOJ_REALTIME_INTERNAL_URL=http://tyyoj-realtime:3000/internal/broadcast
+EnvironmentFile=%h/.config/tyyoj/prod.env
+Volume=tyyoj-problems.volume:/var/problems:Z
+Volume=tyyoj-media.volume:/var/lib/tyyoj/media:Z
+Volume=tyyoj-avatars.volume:/var/lib/tyyoj/media/avatars:Z
+Volume=tyyoj-cloudflared.volume:/var/lib/tyyoj/cloudflared:Z
+Network=tyyoj.network
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

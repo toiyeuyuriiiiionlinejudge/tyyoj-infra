@@ -1,0 +1,20 @@
+# Copy .env.production.example to ~/.config/tyyoj/prod.env with TYYOJ_BRIDGE_AUTH_KEY before starting.
+[Container]
+ContainerName=tyyoj-judge
+Image=localhost/tyyoj-judge:latest
+ReadOnly=true
+Tmpfs=/tmp:rw,nosuid,size=1024m
+DropCapability=ALL
+AddCapability=SYS_PTRACE SYS_ADMIN
+SecurityLabelDisable=true
+SeccompProfile=unconfined
+Environment=TYYOJ_BRIDGE_HOST=tyyoj-backend TYYOJ_BRIDGE_PORT=9999 TYYOJ_JUDGE_NAME=tyyoj-judge-quadlet-1 TYYOJ_PROBLEMS_DIR=/var/problems
+EnvironmentFile=%h/.config/tyyoj/prod.env
+Volume=tyyoj-problems.volume:/var/problems:ro,Z
+Network=tyyoj.network
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

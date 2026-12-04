@@ -1,0 +1,180 @@
+# TYYOJ Isolated Automated Test Podman Compose Stack
+# Never touches production DB `tyyoj` or production persistent volumes (`pg_data`, `problems_data`, `media_data`).
+networks:
+  tyyoj_test_net:
+    name: tyyoj-test-net
+    driver: bridge
+
+services:
+  postgres-test:
+    image: docker.io/library/postgres:17-alpine
+    container_name: tyyoj-postgres-test
+    environment:
+      POSTGRES_DB: tyyoj_test
+      POSTGRES_USER: tyyoj_test
+      POSTGRES_PASSWORD: tyyoj_test_password
+    ports:
+      - "15432:5432"
+    volumes:
+      - pg_test_data:/var/lib/postgresql/data:Z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tyyoj_test -d tyyoj_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - tyyoj_test_net
+
+  redis-test:
+    image: docker.io/library/redis:7.4-alpine
+    container_name: tyyoj-redis-test
+    ports:
+      - "16379:6379"
+    volumes:
+      - redis_test_data:/data:Z
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - tyyoj_test_net
+
+  tyyoj-backend-test:
+    image: localhost/tyyoj-backend:latest
+    build:
+      context: ../../
+      dockerfile: tyyoj-infra/podman/Containerfile.backend
+    container_name: tyyoj-backend-test
+    security_opt:
+      - label=disable
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+    environment:
+      TYYOJ_ENV: test
+      TYYOJ_PORT: 17729
+      TYYOJ_API_PORT: 8000
+      TYYOJ_BRIDGE_PORT: 9999
+      TYYOJ_DATABASE_URL: postgres://tyyoj_test:tyyoj_test_password@postgres-test:5432/tyyoj_test
+      TYYOJ_REDIS_URL: redis://redis-test:6379/1
+      TYYOJ_PROBLEMS_DIR: /var/problems
+      TYYOJ_MEDIA_DIR: /var/lib/tyyoj/media
+      TYYOJ_AVATARS_DIR: /var/lib/tyyoj/media/avatars
+      TYYOJ_BACKGROUNDS_DIR: /var/lib/tyyoj/media/backgrounds
+      TYYOJ_CLOUDFLARED_DIR: /var/cloudflared
+      TYYOJ_CLOUDFLARED_CONTAINER: tyyoj-cloudflared-test
+      CONTAINER_HOST: unix:///run/podman/podman.sock
+      TYYOJ_PODMAN_BIN: ${TYYOJ_PODMAN_BIN:-podman}
+      MEDIA_BASE_URL: http://localhost:17729
+      TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime-test:3000/internal/broadcast
+      TYYOJ_INTERNAL_BROADCAST_SECRET: tyyoj-test-realtime-secret
+      TYYOJ_SESSION_SECRET: tyyoj-test-session-secret
+    ports:
+      - "18000:8000"
+      - "19999:9999"
+    volumes:
+      - problems_test_data:/var/problems:Z
+      - media_test_data:/var/lib/tyyoj/media:Z
+      - cloudflared_test_data:/var/cloudflared:Z
+      - ${TYYOJ_PODMAN_SOCK:-/run/user/1000/podman/podman.sock}:/run/podman/podman.sock
+    networks:
+      tyyoj_test_net:
+        aliases:
+          - tyyoj-backend
+
+  tyyoj-judge-test:
+    image: localhost/tyyoj-judge:latest
+    build:
+      context: ../../
+      dockerfile: tyyoj-infra/podman/Containerfile.judge
+    container_name: tyyoj-judge-test
+    depends_on:
+      - tyyoj-backend-test
+    cap_add:
+      - SYS_PTRACE
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=unconfined
+    environment:
+      TYYOJ_BRIDGE_HOST: tyyoj-backend-test
+      TYYOJ_BRIDGE_PORT: 9999
+      TYYOJ_JUDGE_NAME: tyyoj-judge-test-1
+      TYYOJ_BRIDGE_AUTH_KEY: judge-secret-key-tyyoj
+      TYYOJ_PROBLEMS_DIR: /var/problems
+    volumes:
+      - problems_test_data:/var/problems:ro,Z
+    networks:
+      - tyyoj_test_net
+
+  tyyoj-realtime-test:
+    image: localhost/tyyoj-realtime:latest
+    build:
+      context: ../../tyyoj-realtime
+      dockerfile: ../tyyoj-infra/podman/Containerfile.realtime
+    container_name: tyyoj-realtime-test
+    depends_on:
+      - redis-test
+    environment:
+      PORT: 3000
+      TYYOJ_ENV: test
+      REDIS_URL: redis://redis-test:6379/1
+      TYYOJ_BACKEND_INTERNAL_URL: http://tyyoj-backend-test:8000
+      TYYOJ_INTERNAL_BROADCAST_SECRET: tyyoj-test-realtime-secret
+    ports:
+      - "13000:3000"
+    networks:
+      tyyoj_test_net:
+        aliases:
+          - tyyoj-realtime
+
+  tyyoj-media-test:
+    image: localhost/tyyoj-media:latest
+    build:
+      context: ../../tyyoj-media
+      dockerfile: ../tyyoj-infra/podman/Containerfile.media
+    container_name: tyyoj-media-test
+    depends_on:
+      - redis-test
+    environment:
+      PORT: 8081
+      TYYOJ_ENV: test
+      TYYOJ_REDIS_URL: redis://redis-test:6379/1
+    ports:
+      - "18081:8081"
+    volumes:
+      - media_test_data:/var/lib/tyyoj/media:Z
+    networks:
+      tyyoj_test_net:
+        aliases:
+          - tyyoj-media
+
+  tyyoj-nginx-test:
+    image: docker.io/library/nginx:1.27-alpine
+    container_name: tyyoj-nginx-test
+    depends_on:
+      - tyyoj-backend-test
+      - tyyoj-realtime-test
+      - tyyoj-media-test
+    ports:
+      - "17729:7729"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro,Z
+      - ../../tyyoj-frontend/dist:/srv/tyyoj/frontend/dist:ro,Z
+      - ../../tyyoj-docs/docs:/srv/tyyoj/docs:ro,Z
+      - ../../tyyoj-backend/assets:/srv/tyyoj/backend/assets:ro,Z
+      - ../../tyyoj-frontend/public/logo.webp:/srv/tyyoj/frontend/public/logo.webp:ro,Z
+      - ../../tyyoj-frontend/public/favicon.ico:/srv/tyyoj/frontend/public/favicon.ico:ro,Z
+    networks:
+      tyyoj_test_net:
+        aliases:
+          - tyyoj-nginx
+
+volumes:
+  pg_test_data:
+  redis_test_data:
+  problems_test_data:
+  media_test_data:
+  cloudflared_test_data:

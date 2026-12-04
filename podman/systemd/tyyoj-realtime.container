@@ -1,0 +1,15 @@
+[Container]
+ContainerName=tyyoj-realtime
+Image=localhost/tyyoj-realtime:latest
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,size=64m
+DropCapability=ALL
+Environment=PORT=3000 TYYOJ_ENV=production REDIS_URL=redis://tyyoj-redis:6379/0 TYYOJ_BACKEND_INTERNAL_URL=http://tyyoj-backend:8000
+EnvironmentFile=%h/.config/tyyoj/prod.env
+Network=tyyoj.network
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

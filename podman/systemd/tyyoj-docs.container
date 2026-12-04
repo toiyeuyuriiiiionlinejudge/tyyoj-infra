@@ -1,0 +1,17 @@
+[Container]
+ContainerName=tyyoj-docs
+Image=localhost/tyyoj-docs:latest
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,size=32m
+Tmpfs=/var/cache/nginx:rw,noexec,nosuid,size=32m
+Tmpfs=/var/log/nginx:rw,noexec,nosuid,size=16m
+Tmpfs=/var/run:rw,noexec,nosuid,size=16m
+DropCapability=ALL
+AddCapability=NET_BIND_SERVICE CHOWN SETGID SETUID
+Network=tyyoj.network
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

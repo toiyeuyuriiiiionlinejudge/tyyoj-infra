@@ -1,0 +1,334 @@
+#!/usr/bin/env bash
+# Script: test_db_consolidated_migrations.sh
+# Description: Verifies consolidated SQLx baseline migration (001_consolidated_schema.sql)
+#              on both a fresh ephemeral DB (via tyyoj-backend --migrate-only) and a simulated
+#              legacy 001..018 DB (via scripts/rebaseline_sqlx_migrations.sh --yes).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_INFRA_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+if [ -n "${TYYOJ_ROOT:-}" ]; then
+    TYYOJ_ROOT="$(cd -- "$TYYOJ_ROOT" && pwd)"
+    INFRA_DIR="${TYYOJ_INFRA_DIR:-$TYYOJ_ROOT/tyyoj-infra}"
+else
+    INFRA_DIR="${TYYOJ_INFRA_DIR:-$SCRIPT_INFRA_DIR}"
+    TYYOJ_ROOT="$(cd -- "$INFRA_DIR/.." && pwd)"
+fi
+PROJECT_DIR="$TYYOJ_ROOT"
+BACKEND_DIR="$PROJECT_DIR/tyyoj-backend"
+SCHEMA_FILE="$BACKEND_DIR/migrations/001_consolidated_schema.sql"
+
+# Strict Production Data Isolation Guard
+for VAR_VAL in "${TYYOJ_ENV:-}" "${NODE_ENV:-}"; do
+    LOWER_VAL="$(printf '%s' "$VAR_VAL" | tr '[:upper:]' '[:lower:]')"
+    if [ "$LOWER_VAL" = "production" ] || [ "$LOWER_VAL" = "prod" ]; then
+        echo "ABORT: test_db_consolidated_migrations.sh refuses to run when TYYOJ_ENV/NODE_ENV='$VAR_VAL'." >&2
+        exit 1
+    fi
+done
+
+command -v psql >/dev/null || { echo "ERROR: psql client is required." >&2; exit 1; }
+command -v python3 >/dev/null || { echo "ERROR: python3 is required." >&2; exit 1; }
+
+if [ ! -f "$SCHEMA_FILE" ]; then
+    echo "ERROR: Consolidated schema file not found at $SCHEMA_FILE" >&2
+    exit 1
+fi
+
+BACKEND_BIN=""
+if [ -n "${TYYOJ_BACKEND_BIN:-}" ] && [ -x "${TYYOJ_BACKEND_BIN}" ]; then
+    BACKEND_BIN="$TYYOJ_BACKEND_BIN"
+elif [ -x "$BACKEND_DIR/target/release/tyyoj-backend" ]; then
+    BACKEND_BIN="$BACKEND_DIR/target/release/tyyoj-backend"
+elif [ -x "$BACKEND_DIR/target/debug/tyyoj-backend" ]; then
+    BACKEND_BIN="$BACKEND_DIR/target/debug/tyyoj-backend"
+fi
+
+if [ -z "$BACKEND_BIN" ]; then
+    echo "ERROR: Built tyyoj-backend binary not found (checked TYYOJ_BACKEND_BIN, target/release, target/debug)." >&2
+    exit 1
+fi
+
+EXPECTED_SHA384="$(python3 -c '
+import hashlib, sys
+with open(sys.argv[1], "rb") as fh:
+    print(hashlib.sha384(fh.read()).hexdigest().lower())
+' "$SCHEMA_FILE")"
+
+FRESH_DB="tyyoj_mig_fresh_$$"
+REBASELINE_DB="tyyoj_mig_rebaseline_$$"
+PG_HOST=""
+PG_PORT=""
+PG_USER=""
+PG_PASSWORD=""
+ADMIN_DB_URL=""
+
+build_db_url() {
+    local db_name="$1"
+    python3 -c '
+import sys, urllib.parse
+user, pwd, host, port, db = sys.argv[1:6]
+qu = urllib.parse.quote(user, safe="")
+qp = urllib.parse.quote(pwd, safe="")
+print(f"postgres://{qu}:{qp}@{host}:{port}/{db}")
+' "$PG_USER" "$PG_PASSWORD" "$PG_HOST" "$PG_PORT" "$db_name"
+}
+
+drop_temp_db() {
+    local db_name="$1"
+    [ -n "$ADMIN_DB_URL" ] || return 0
+    psql "$ADMIN_DB_URL" -v ON_ERROR_STOP=0 -c "DROP DATABASE IF EXISTS \"$db_name\" WITH (FORCE);" >/dev/null 2>&1 || {
+        psql "$ADMIN_DB_URL" -v ON_ERROR_STOP=0 -c \
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$db_name' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+        psql "$ADMIN_DB_URL" -v ON_ERROR_STOP=0 -c "DROP DATABASE IF EXISTS \"$db_name\";" >/dev/null 2>&1 || true
+    }
+}
+
+cleanup() {
+    set +e
+    drop_temp_db "$FRESH_DB"
+    drop_temp_db "$REBASELINE_DB"
+}
+trap cleanup EXIT
+
+detect_postgres() {
+    local src_url="${TYYOJ_DATABASE_URL:-${DATABASE_URL:-}}"
+
+    if [ -n "${TYYOJ_TEST_PG_HOST:-${PGHOST:-}}" ] || [ -n "${TYYOJ_TEST_PG_PORT:-${PGPORT:-}}" ]; then
+        PG_HOST="${TYYOJ_TEST_PG_HOST:-${PGHOST:-127.0.0.1}}"
+        PG_PORT="${TYYOJ_TEST_PG_PORT:-${PGPORT:-5432}}"
+        PG_USER="${TYYOJ_TEST_PG_USER:-${PGUSER:-tyyoj}}"
+        PG_PASSWORD="${TYYOJ_TEST_PG_PASSWORD:-${PGPASSWORD:-tyyoj}}"
+    elif [ -n "$src_url" ]; then
+        local parsed
+        parsed="$(python3 -c '
+import sys, urllib.parse
+u = urllib.parse.urlparse(sys.argv[1])
+print(u.hostname or "127.0.0.1")
+print(u.port or 5432)
+print(urllib.parse.unquote(u.username or "tyyoj"))
+print(urllib.parse.unquote(u.password or "tyyoj"))
+' "$src_url")"
+        PG_HOST="$(printf '%s\n' "$parsed" | sed -n '1p')"
+        PG_PORT="$(printf '%s\n' "$parsed" | sed -n '2p')"
+        PG_USER="$(printf '%s\n' "$parsed" | sed -n '3p')"
+        PG_PASSWORD="$(printf '%s\n' "$parsed" | sed -n '4p')"
+    elif command -v podman >/dev/null 2>&1 && podman ps --format '{{.Names}}' 2>/dev/null | grep -qx 'tyyoj-postgres'; then
+        local port_mapping
+        port_mapping="$(podman port tyyoj-postgres 5432/tcp 2>/dev/null | head -n1 || true)"
+        if [ -n "$port_mapping" ]; then
+            PG_PORT="${port_mapping##*:}"
+            PG_HOST="${port_mapping%:*}"
+            if [ -z "$PG_HOST" ] || [ "$PG_HOST" = "0.0.0.0" ] || [ "$PG_HOST" = "[::]" ] || [ "$PG_HOST" = "::" ]; then
+                PG_HOST="127.0.0.1"
+            fi
+            PG_USER="${TYYOJ_TEST_PG_USER:-${PGUSER:-$(podman exec tyyoj-postgres printenv POSTGRES_USER 2>/dev/null || echo tyyoj)}}"
+            PG_PASSWORD="${TYYOJ_TEST_PG_PASSWORD:-${PGPASSWORD:-$(podman exec tyyoj-postgres printenv POSTGRES_PASSWORD 2>/dev/null || echo tyyoj)}}"
+        fi
+    fi
+
+    PG_HOST="${PG_HOST:-127.0.0.1}"
+    PG_PORT="${PG_PORT:-5432}"
+    PG_USER="${PG_USER:-tyyoj}"
+    PG_PASSWORD="${PG_PASSWORD:-tyyoj}"
+
+    ADMIN_DB_URL="$(build_db_url "postgres")"
+    if ! psql "$ADMIN_DB_URL" -v ON_ERROR_STOP=1 -Atc "SELECT 1;" >/dev/null 2>&1; then
+        sudo systemctl start postgresql >/dev/null 2>&1 || true
+    fi
+
+    if ! psql "$ADMIN_DB_URL" -v ON_ERROR_STOP=1 -Atc "SELECT 1;" >/dev/null 2>&1; then
+        echo "ERROR: Cannot connect to PostgreSQL at ${PG_HOST}:${PG_PORT} as '${PG_USER}'." >&2
+        exit 1
+    fi
+}
+
+psql_val() {
+    local db_url="$1"
+    local sql="$2"
+    psql "$db_url" -v ON_ERROR_STOP=1 -Atc "$sql"
+}
+
+assert_eq() {
+    local label="$1"
+    local actual="$2"
+    local expected="$3"
+    if [ "$actual" != "$expected" ]; then
+        echo "FAILED [$label]: expected '$expected', got '$actual'" >&2
+        exit 1
+    fi
+    echo "  [PASS] $label ($actual)"
+}
+
+verify_consolidated_schema_state() {
+    local db_url="$1"
+    local label="$2"
+
+    echo "Verifying consolidated schema assertions for $label..."
+
+    assert_eq "$label: _sqlx_migrations total rows" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "9"
+    assert_eq "$label: _sqlx_migrations version=1 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=2 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 2 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=3 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 3 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=4 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 4 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=5 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 5 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=6 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 6 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=7 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 7 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=8 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 8 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=9 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 9 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
+        "$(psql_val "$db_url" "SELECT lower(encode(checksum, 'hex')) FROM _sqlx_migrations WHERE version = 1;")" "$EXPECTED_SHA384"
+    assert_eq "$label: auth_groups table exists" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'auth_groups';")" "1"
+    for tbl in contest_anticheat_flags contest_anticheat_bans ide_cloud_files; do
+        assert_eq "$label: ${tbl} table exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '${tbl}';")" "1"
+    done
+    assert_eq "$label: idx_ide_cloud_files_user_pinned_updated exists" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'ide_cloud_files' AND indexname = 'idx_ide_cloud_files_user_pinned_updated';")" "1"
+    assert_eq "$label: idx_ide_cloud_files_user_folder exists" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'ide_cloud_files' AND indexname = 'idx_ide_cloud_files_user_folder';")" "1"
+    assert_eq "$label: contest_security_events table removed" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'contest_security_events';")" "0"
+    for col in comment_mute internal_notes background_url background_opacity background_blur; do
+        assert_eq "$label: profiles.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = '${col}';")" "1"
+    done
+    for col in anticheat_enabled anticheat_auto_ban anticheat_similarity_threshold anticheat_flag_threshold anticheat_ban_duration_minutes testcase_visibility; do
+        assert_eq "$label: contests.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contests' AND column_name = '${col}';")" "1"
+    done
+    for col in total_cases passed_cases max_points case_points case_total compile_error judge_name rejudged_at; do
+        assert_eq "$label: submissions.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submissions' AND column_name = '${col}';")" "1"
+    done
+    for col in case_number batch_id max_points checker_feedback input_preview expected_preview output_preview; do
+        assert_eq "$label: submission_testcases.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submission_testcases' AND column_name = '${col}';")" "1"
+    done
+    for col in short_circuit testcase_visibility; do
+        assert_eq "$label: problems.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = '${col}';")" "1"
+    done
+
+    assert_eq "$label: problems.difficulty_rating data_type" \
+        "$(psql_val "$db_url" "SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = 'difficulty_rating';")" "integer"
+
+    local def_val
+    def_val="$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = 'difficulty_rating';")"
+    case "$def_val" in
+        800|800::*)
+            echo "  [PASS] $label: problems.difficulty_rating default ($def_val)"
+            ;;
+        *)
+            echo "FAILED [$label: problems.difficulty_rating default]: expected 800, got '$def_val'" >&2
+            exit 1
+            ;;
+    esac
+
+    assert_eq "$label: idx_problems_difficulty_rating exists" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'problems' AND indexname = 'idx_problems_difficulty_rating';")" "1"
+
+    assert_eq "$label: profiles.language_id removed" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'language_id';")" "0"
+    assert_eq "$label: comments.contest_id removed" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'comments' AND column_name = 'contest_id';")" "0"
+    assert_eq "$label: problems.difficulty removed" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = 'difficulty';")" "0"
+    assert_eq "$label: contest_participations view removed" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.views WHERE table_schema = 'public' AND table_name = 'contest_participations';")" "0"
+    assert_eq "$label: idx_organization_members_org_user removed" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_organization_members_org_user';")" "0"
+    assert_eq "$label: idx_contest_registrations_contest removed" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_contest_registrations_contest';")" "0"
+    assert_eq "$label: contests_key_key constraint removed" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_constraint WHERE conname = 'contests_key_key';")" "0"
+}
+
+echo "=========================================================="
+echo "  TYYOJ CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS   "
+echo "=========================================================="
+
+detect_postgres
+echo "Using PostgreSQL at ${PG_HOST}:${PG_PORT} as '${PG_USER}' (backend: $BACKEND_BIN)"
+
+# ------------------------------------------------------------------------------
+# Test A: Fresh DB migrated via tyyoj-backend --migrate-only
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test A] Fresh DB migration ($FRESH_DB)..."
+drop_temp_db "$FRESH_DB"
+psql "$ADMIN_DB_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$FRESH_DB\" OWNER \"$PG_USER\";" >/dev/null
+FRESH_DB_URL="$(build_db_url "$FRESH_DB")"
+
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$FRESH_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+verify_consolidated_schema_state "$FRESH_DB_URL" "Test A (Fresh DB)"
+
+# ------------------------------------------------------------------------------
+# Test B: Legacy-simulated DB passed to scripts/rebaseline_sqlx_migrations.sh --yes
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test B] Legacy 001..018 simulated DB re-baseline ($REBASELINE_DB)..."
+drop_temp_db "$REBASELINE_DB"
+psql "$ADMIN_DB_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$REBASELINE_DB\" OWNER \"$PG_USER\";" >/dev/null
+REBASELINE_DB_URL="$(build_db_url "$REBASELINE_DB")"
+
+# First bootstrap full tables cleanly, then morph back to legacy 001..018 schema state
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$REBASELINE_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+psql "$REBASELINE_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DROP INDEX IF EXISTS idx_problems_difficulty_rating;
+ALTER TABLE problems DROP CONSTRAINT IF EXISTS chk_problems_difficulty_rating;
+ALTER TABLE problems DROP COLUMN IF EXISTS difficulty_rating;
+ALTER TABLE problems ADD COLUMN difficulty SMALLINT CONSTRAINT problems_difficulty_check CHECK (difficulty BETWEEN 1 AND 5);
+INSERT INTO problems (code, name, description, difficulty) VALUES
+    ('p1', 'Problem 1', '', 1),
+    ('p2', 'Problem 2', '', 5);
+
+ALTER TABLE profiles ADD COLUMN language_id INT;
+ALTER TABLE comments ADD COLUMN contest_id INT;
+ALTER TABLE contests ADD CONSTRAINT contests_key_key UNIQUE (key);
+CREATE INDEX idx_organization_members_org_user ON organization_members(organization_id, user_id);
+CREATE INDEX idx_contest_registrations_contest ON contest_registrations(contest_id);
+CREATE VIEW contest_participations AS SELECT 1 AS id;
+
+DELETE FROM _sqlx_migrations;
+INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+SELECT gs, 'legacy_migration_' || gs, TRUE, decode(repeat('00', 48), 'hex'), 1
+FROM generate_series(1, 18) AS gs;
+SQL
+
+env -u TYYOJ_DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    DATABASE_URL="$REBASELINE_DB_URL" \
+    TYYOJ_BACKEND_BIN="$BACKEND_BIN" \
+    "$SCRIPT_DIR/rebaseline_sqlx_migrations.sh" --yes
+
+verify_consolidated_schema_state "$REBASELINE_DB_URL" "Test B (Re-baselined Legacy DB)"
+
+assert_eq "Test B: p1 legacy star 1 converted to difficulty_rating 800" \
+    "$(psql_val "$REBASELINE_DB_URL" "SELECT difficulty_rating FROM problems WHERE code = 'p1';")" "800"
+assert_eq "Test B: p2 legacy star 5 converted to difficulty_rating 2400" \
+    "$(psql_val "$REBASELINE_DB_URL" "SELECT difficulty_rating FROM problems WHERE code = 'p2';")" "2400"
+assert_eq "Test B: _sqlx_migrations_legacy_backup archived 18 legacy rows" \
+    "$(psql_val "$REBASELINE_DB_URL" "SELECT COUNT(*) FROM _sqlx_migrations_legacy_backup WHERE version BETWEEN 1 AND 18;")" "18"
+
+echo ""
+echo "ALL CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS PASSED!"

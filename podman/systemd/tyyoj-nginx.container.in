@@ -1,0 +1,25 @@
+[Container]
+ContainerName=tyyoj-nginx
+Image=docker.io/library/nginx:1.27-alpine
+PublishPort=7729:7729
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,size=256m
+DropCapability=ALL
+AddCapability=NET_BIND_SERVICE CHOWN SETGID SETUID
+Volume=@TYYOJ_INFRA_DIR@/podman/nginx.conf:/etc/nginx/nginx.conf:ro,Z
+Volume=@TYYOJ_ROOT@/tyyoj-frontend/dist:/srv/tyyoj/frontend/dist:ro,Z
+Volume=@TYYOJ_ROOT@/tyyoj-docs/docs:/srv/tyyoj/docs:ro,Z
+Volume=@TYYOJ_ROOT@/tyyoj-backend/assets:/srv/tyyoj/backend/assets:ro,Z
+Volume=@TYYOJ_ROOT@/tyyoj-frontend/public/logo.webp:/srv/tyyoj/frontend/public/logo.webp:ro,Z
+Volume=@TYYOJ_ROOT@/tyyoj-frontend/public/favicon.ico:/srv/tyyoj/frontend/public/favicon.ico:ro,Z
+Network=tyyoj.network
+HealthCmd=wget -qO- http://127.0.0.1:7729/api/health >/dev/null || exit 1
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=5
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

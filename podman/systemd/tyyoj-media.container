@@ -1,0 +1,16 @@
+[Container]
+ContainerName=tyyoj-media
+Image=localhost/tyyoj-media:latest
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,size=128m
+DropCapability=ALL
+Environment=PORT=8081 TYYOJ_ENV=production TYYOJ_REDIS_URL=redis://tyyoj-redis:6379/0
+EnvironmentFile=%h/.config/tyyoj/prod.env
+Volume=tyyoj-media.volume:/var/lib/tyyoj/media:ro,Z
+Network=tyyoj.network
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

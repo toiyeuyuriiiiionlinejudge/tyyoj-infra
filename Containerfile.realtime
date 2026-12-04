@@ -1,0 +1,8 @@
+# Image: tyyoj-realtime (Authenticated Socket.IO live broadcast daemon)
+FROM docker.io/library/node:26-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY src/ ./src/
+EXPOSE 3000
+CMD ["node", "src/server.js"]
