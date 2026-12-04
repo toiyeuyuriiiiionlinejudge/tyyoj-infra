@@ -9,9 +9,11 @@ import os
 import sys
 from pathlib import Path
 
-from test_common import INFRA_DIR, ROOT_DIR
+SCRIPT_DIR = Path(__file__).resolve().parent
+INFRA_DIR = Path(os.environ.get("TYYOJ_INFRA_DIR") or SCRIPT_DIR.parent).resolve()
+ROOT_DIR = Path(os.environ.get("TYYOJ_ROOT") or INFRA_DIR.parent).resolve()
 
-PARITY_FILE = Path(INFRA_DIR) / "docs" / "ROUTE_AND_TEMPLATE_PARITY.md"
+PARITY_FILE = INFRA_DIR / "docs" / "ROUTE_AND_TEMPLATE_PARITY.md"
 _DEFAULT_ROUTES_JSON = (
     Path(ROOT_DIR).resolve().parents[1]
     / "workspaces"

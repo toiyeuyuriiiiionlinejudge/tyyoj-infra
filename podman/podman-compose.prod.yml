@@ -45,12 +45,22 @@ services:
     image: docker.io/library/redis:7.4-alpine
     container_name: tyyoj-redis-prod
     restart: unless-stopped
-    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        if [ -n "$$REDISCLI_AUTH" ]; then
+          exec redis-server --save 60 1 --loglevel warning --requirepass "$$REDISCLI_AUTH"
+        else
+          exec redis-server --save 60 1 --loglevel warning
+        fi
     # Do NOT expose 6379 to host in production — internal only.
     volumes:
       - redis_data:/data:Z
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -85,11 +95,13 @@ services:
         condition: service_healthy
     environment:
       TYYOJ_ENV: production
+      APP_ENV: production
+      RUST_LOG: ${RUST_LOG:-info}
       TYYOJ_PORT: ${TYYOJ_PORT:-7729}
       TYYOJ_API_PORT: 8000
       TYYOJ_LOG_FORMAT: ${TYYOJ_LOG_FORMAT:-json}
       TYYOJ_DATABASE_URL: postgres://tyyoj:${TYYOJ_PG_PASSWORD}@postgres:5432/tyyoj
-      TYYOJ_REDIS_URL: redis://redis:6379/0
+      TYYOJ_REDIS_URL: ${TYYOJ_REDIS_URL:-redis://redis:6379/0}
       TYYOJ_BRIDGE_PORT: 9999
       TYYOJ_BRIDGE_AUTH_KEY: ${TYYOJ_BRIDGE_AUTH_KEY}
       TYYOJ_PROBLEMS_DIR: /var/problems
@@ -154,6 +166,8 @@ services:
       - tyyoj-backend
     environment:
       TYYOJ_ENV: production
+      APP_ENV: production
+      RUST_LOG: ${RUST_LOG:-info}
       TYYOJ_BRIDGE_HOST: tyyoj-backend
       TYYOJ_BRIDGE_PORT: 9999
       TYYOJ_JUDGE_NAME: ${TYYOJ_JUDGE_NAME:-tyyoj-judge-prod-1}
@@ -187,8 +201,9 @@ services:
       - redis
     environment:
       PORT: 3000
+      NODE_ENV: production
       TYYOJ_ENV: production
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${TYYOJ_REDIS_URL:-redis://redis:6379/0}
       TYYOJ_BACKEND_INTERNAL_URL: http://tyyoj-backend:8000
       TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET}
     # Not exposed to host — Nginx proxies /socket.io/ internally.
@@ -218,8 +233,9 @@ services:
       - redis
     environment:
       PORT: 8081
+      NODE_ENV: production
       TYYOJ_ENV: production
-      TYYOJ_REDIS_URL: redis://redis:6379/0
+      TYYOJ_REDIS_URL: ${TYYOJ_REDIS_URL:-redis://redis:6379/0}
       CAMO_KEY: ${CAMO_KEY}
     volumes:
       - media_data:/var/lib/tyyoj/media:ro,Z

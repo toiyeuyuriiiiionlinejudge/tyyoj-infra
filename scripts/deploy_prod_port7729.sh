@@ -75,7 +75,13 @@ command -v curl           >/dev/null || { echo "ERROR: curl is required for heal
 
 # ── 4. Build frontend SPA bundle ────────────────────────────────────────────
 echo "Building frontend SPA bundle (tyyoj-frontend/dist)..."
-(cd "$FRONTEND_DIR" && npm run build)
+(
+  cd "$FRONTEND_DIR"
+  if [[ ! -d node_modules ]]; then
+    npm ci
+  fi
+  npm run build
+)
 echo "[ok] Frontend dist/ bundle ready"
 
 # ── 5. Podman socket, production network & named volumes (idempotent) ───────
@@ -154,16 +160,35 @@ echo "[ok] Production seed complete"
 echo "Starting full TYYOJ production stack..."
 podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d
 
-# ── 9. Wait for Nginx/Backend health on Port 7729 ───────────────────────────
+# ── 9. Wait for Nginx/Backend health & online judge on Port 7729 ──────────
 echo "Waiting for health check at http://localhost:7729/api/v2/health..."
 for i in $(seq 1 90); do
-  if curl -sf "http://localhost:7729/api/v2/health" >/dev/null 2>&1; then
-    echo "[ok] TYYOJ stack healthy after ${i}s"
+  health_body="$(curl -sf "http://localhost:7729/api/v2/health" 2>/dev/null || true)"
+  if [[ -n "$health_body" ]] && python3 - "$health_body" <<'PYEOF'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+ok = (
+    data.get("status") == "ok"
+    and data.get("environment") == "production"
+    and data.get("database") == "up"
+    and data.get("redis") == "up"
+    and int(data.get("online_judges", 0)) >= 1
+)
+sys.exit(0 if ok else 1)
+PYEOF
+  then
+    echo "[ok] TYYOJ production stack & judge healthy after ${i}s"
     break
   fi
   if [[ $i -eq 90 ]]; then
-    echo "ERROR: TYYOJ stack did not become healthy within 90s"
+    echo "ERROR: TYYOJ stack did not become healthy with online_judges >= 1 within 90s"
+    curl -s "http://localhost:7729/api/v2/health" || true
+    echo ""
     podman logs tyyoj-backend-prod 2>/dev/null | tail -30 || true
+    podman logs tyyoj-judge-prod 2>/dev/null | tail -30 || true
     podman logs tyyoj-nginx-prod 2>/dev/null | tail -30 || true
     exit 1
   fi

@@ -1,5 +1,10 @@
 # Image: tyyoj-backend (Rust Axum REST API + TCP judge bridge)
 FROM docker.io/library/rust:1.85-bookworm AS builder
+ENV RUSTUP_PROFILE=minimal
+RUN rustup set profile minimal && \
+    rustup toolchain install 1.100.0 --profile minimal --no-self-update && \
+    rustup default 1.100.0
+ENV RUSTUP_TOOLCHAIN=1.100.0
 WORKDIR /app
 COPY tyyoj-shared tyyoj-shared
 COPY tyyoj-backend tyyoj-backend
