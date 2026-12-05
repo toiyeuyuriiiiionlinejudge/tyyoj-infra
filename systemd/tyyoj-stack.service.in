@@ -17,6 +17,7 @@ Environment="TYYOJ_USER=@TYYOJ_USER@"
 Environment="TYYOJ_ROOT=@TYYOJ_ROOT@"
 Environment="TYYOJ_INFRA_DIR=@TYYOJ_INFRA_DIR@"
 Environment="TYYOJ_AUTOSTART_MODE=@AUTOSTART_MODE@"
+Environment="PODMAN_SOCK=@PODMAN_SOCK@"
 Environment="TYYOJ_PODMAN_SOCK=@PODMAN_SOCK@"
 WorkingDirectory=@TYYOJ_INFRA_DIR@
 ExecStart=/usr/bin/env bash "@TYYOJ_INFRA_DIR@/scripts/stack_autostart.sh" start --root-dir "@TYYOJ_ROOT@"

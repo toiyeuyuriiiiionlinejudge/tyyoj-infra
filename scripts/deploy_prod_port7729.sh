@@ -92,11 +92,19 @@ else
   systemctl --user enable --now podman.socket >/dev/null 2>&1 || true
   ACTIVE_PODMAN_SOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
 fi
-export TYYOJ_PODMAN_SOCK="${TYYOJ_PODMAN_SOCK:-$ACTIVE_PODMAN_SOCK}"
-echo "[ok] Podman socket configured: $TYYOJ_PODMAN_SOCK"
+export PODMAN_SOCK="${PODMAN_SOCK:-${TYYOJ_PODMAN_SOCK:-$ACTIVE_PODMAN_SOCK}}"
+export TYYOJ_PODMAN_SOCK="${TYYOJ_PODMAN_SOCK:-$PODMAN_SOCK}"
+export PODMAN_SOCKET_PATH="${PODMAN_SOCKET_PATH:-/run/podman/podman.sock}"
+echo "[ok] Podman socket configured: $PODMAN_SOCK -> $PODMAN_SOCKET_PATH"
 
 podman network exists tyyoj-net-prod 2>/dev/null || podman network create tyyoj-net-prod >/dev/null
-echo "[ok] tyyoj-net-prod network ready"
+DETECTED_CF_NET=""
+if podman container exists tyyoj-nginx-prod 2>/dev/null; then
+  DETECTED_CF_NET="$(podman inspect tyyoj-nginx-prod --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | awk '{print $1}')"
+fi
+export CLOUDFLARED_NETWORK="${CLOUDFLARED_NETWORK:-${DETECTED_CF_NET:-tyyoj-net-prod}}"
+export TYYOJ_CLOUDFLARED_NETWORK="${TYYOJ_CLOUDFLARED_NETWORK:-$CLOUDFLARED_NETWORK}"
+echo "[ok] $CLOUDFLARED_NETWORK network ready"
 
 for vol in pg_data redis_data problems_data media_data avatars_data cloudflared_data; do
   podman volume exists "tyyoj_${vol}" 2>/dev/null || podman volume create "tyyoj_${vol}" >/dev/null

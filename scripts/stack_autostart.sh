@@ -66,12 +66,14 @@ resolve_podman_sock() {
 wait_for_podman_ready() {
   local sock
   sock="$(resolve_podman_sock)"
-  export TYYOJ_PODMAN_SOCK="$sock"
+  export PODMAN_SOCK="${PODMAN_SOCK:-$sock}"
+  export TYYOJ_PODMAN_SOCK="${TYYOJ_PODMAN_SOCK:-$sock}"
+  export PODMAN_SOCKET_PATH="${PODMAN_SOCKET_PATH:-/run/podman/podman.sock}"
 
   if [[ "$(id -u)" -eq 0 ]]; then
-    systemctl start podman.socket >/dev/null 2>&1 || true
+    systemctl enable --now podman.socket >/dev/null 2>&1 || true
   else
-    systemctl --user start podman.socket >/dev/null 2>&1 || true
+    systemctl --user enable --now podman.socket >/dev/null 2>&1 || true
   fi
 
   local i
@@ -150,6 +152,8 @@ start_prod() {
 
   wait_for_podman_ready
   podman network exists tyyoj-net-prod 2>/dev/null || podman network create tyyoj-net-prod >/dev/null
+  export CLOUDFLARED_NETWORK="${CLOUDFLARED_NETWORK:-tyyoj-net-prod}"
+  export TYYOJ_CLOUDFLARED_NETWORK="${TYYOJ_CLOUDFLARED_NETWORK:-$CLOUDFLARED_NETWORK}"
   for vol in pg_data redis_data problems_data media_data avatars_data cloudflared_data; do
     podman volume exists "tyyoj_${vol}" 2>/dev/null || podman volume create "tyyoj_${vol}" >/dev/null
   done

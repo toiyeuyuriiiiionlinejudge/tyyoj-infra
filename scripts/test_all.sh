@@ -44,7 +44,7 @@ flush_rate_limits() {
 }
 
 run_isolated_suites() {
-    echo "=== RUNNING ALL 33 ISOLATED E2E VERIFICATION SUITES (ENV=${TYYOJ_ENV}, URL=${TYYOJ_BASE_URL}) ==="
+    echo "=== RUNNING ALL 34 ISOLATED E2E VERIFICATION SUITES (ENV=${TYYOJ_ENV}, URL=${TYYOJ_BASE_URL}) ==="
 
     # 5. Auth, Tokens, RBAC
     flush_rate_limits
@@ -210,12 +210,17 @@ run_isolated_suites() {
     flush_rate_limits
     python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_rejudge_no_sc_and_visibility.py"
     echo ""
+
+    # 38. DB Error Logging, Secret Redaction, RBAC Diagnostics & Cloudflared Socket Control
+    flush_rate_limits
+    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_error_logging_and_cloudflared.py"
+    echo ""
 }
 
 if [ "${1:-}" = "--isolated-suites" ]; then
     run_isolated_suites
     echo "=========================================================="
-    echo "  ALL 33 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
+    echo "  ALL 34 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
     echo "=========================================================="
     exit 0
 fi
@@ -348,10 +353,10 @@ echo ""
 # Execute Suites 5-37 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
 "$SCRIPT_DIR/run_isolated_tests.sh" "$0" --isolated-suites
 
-# 38. Consolidated SQLx Schema & Re-Baseline Migrations
+# 39. Consolidated SQLx Schema & Re-Baseline Migrations
 "$SCRIPT_DIR/test_db_consolidated_migrations.sh"
 echo ""
 
 echo "=========================================================="
-echo "  ALL 38 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "
+echo "  ALL 39 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "
 echo "=========================================================="

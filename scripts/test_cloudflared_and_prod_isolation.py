@@ -195,8 +195,19 @@ def test_cloudflared_rbac_and_lifecycle() -> None:
     )
     print_pass("Invalid Cloudflared protocol and unsafe file:// ingress rejected cleanly with 400")
 
-    # Owner configures QUIC tunnel with secret token & enables Podman container provisioning
-    secret_token = "eyJhIjoi" + ("A" * 48) + "TestSecretTokenXYZ"
+    # Owner configures QUIC tunnel with syntactically valid synthetic JWT/base64 JSON token
+    # so the real cloudflared runtime stays active cleanly during socket lifecycle probes.
+    secret_payload = json.dumps(
+        {
+            "a": "0" * 32,
+            "t": "00000000-0000-4000-8000-000000000000",
+            "s": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    import base64
+
+    secret_token = base64.b64encode(secret_payload).decode("ascii")
     cname = os.environ.get("TYYOJ_CLOUDFLARED_CONTAINER", "tyyoj-cloudflared")
     cf_dir = os.environ.get("TYYOJ_CLOUDFLARED_DIR", "/var/cloudflared")
 

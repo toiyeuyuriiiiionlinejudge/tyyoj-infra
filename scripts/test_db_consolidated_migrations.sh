@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "9"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "10"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -186,13 +186,19 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 8 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=9 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 9 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=10 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 10 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
         "$(psql_val "$db_url" "SELECT lower(encode(checksum, 'hex')) FROM _sqlx_migrations WHERE version = 1;")" "$EXPECTED_SHA384"
     assert_eq "$label: auth_groups table exists" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'auth_groups';")" "1"
-    for tbl in contest_anticheat_flags contest_anticheat_bans ide_cloud_files; do
+    for tbl in contest_anticheat_flags contest_anticheat_bans ide_cloud_files system_error_logs; do
         assert_eq "$label: ${tbl} table exists" \
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '${tbl}';")" "1"
+    done
+    for idx in idx_system_error_logs_created_at idx_system_error_logs_subsystem_severity idx_system_error_logs_user_created idx_system_error_logs_error_id; do
+        assert_eq "$label: ${idx} exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'system_error_logs' AND indexname = '${idx}';")" "1"
     done
     assert_eq "$label: idx_ide_cloud_files_user_pinned_updated exists" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'ide_cloud_files' AND indexname = 'idx_ide_cloud_files_user_pinned_updated';")" "1"
