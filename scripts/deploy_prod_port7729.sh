@@ -55,6 +55,33 @@ _require_secret "TYYOJ_CLOUDFLARED_ENCRYPTION_KEY" "${TYYOJ_CLOUDFLARED_ENCRYPTI
 _require_secret "CAMO_KEY"                         "${CAMO_KEY:-}"
 _require_secret "TYYOJ_PG_PASSWORD"                "${TYYOJ_PG_PASSWORD:-}"
 
+if [[ -z "${IDE_RUNNER_SECRET:-}" || "${IDE_RUNNER_SECRET}" == *"REPLACE_WITH"* || "${IDE_RUNNER_SECRET}" == *"CHANGE_ME"* ]]; then
+  if command -v openssl >/dev/null 2>&1; then
+    GENERATED_IDE_SECRET="$(openssl rand -hex 32)"
+  else
+    GENERATED_IDE_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  fi
+  python3 - "$ENV_FILE" "$GENERATED_IDE_SECRET" <<'PYEOF'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text().splitlines()
+out = []
+replaced = False
+for line in lines:
+    if re.match(r'^\s*IDE_RUNNER_SECRET=', line):
+        out.append(f"IDE_RUNNER_SECRET={sys.argv[2]}")
+        replaced = True
+    else:
+        out.append(line)
+if not replaced:
+    out.append(f"IDE_RUNNER_SECRET={sys.argv[2]}")
+p.write_text("\n".join(out) + "\n")
+PYEOF
+  export IDE_RUNNER_SECRET="$GENERATED_IDE_SECRET"
+  echo "[ok] Generated missing IDE_RUNNER_SECRET in $ENV_FILE"
+fi
+export IDE_RUNNER_URL="${IDE_RUNNER_URL:-http://tyyoj-ide-runner:8090}"
+
 # Validate non-empty INITIAL_OWNER_* early if provided; unbootstrapped DB check runs below before --seed-only
 if [[ -n "${INITIAL_OWNER_PASSWORD:-}" ]]; then
   if [[ "${INITIAL_OWNER_PASSWORD}" == *"REPLACE_WITH"* || "${INITIAL_OWNER_PASSWORD}" == *"CHANGE_ME"* ]]; then
@@ -98,6 +125,7 @@ export PODMAN_SOCKET_PATH="${PODMAN_SOCKET_PATH:-/run/podman/podman.sock}"
 echo "[ok] Podman socket configured: $PODMAN_SOCK -> $PODMAN_SOCKET_PATH"
 
 podman network exists tyyoj-net-prod 2>/dev/null || podman network create tyyoj-net-prod >/dev/null
+podman network exists tyyoj-ide-net 2>/dev/null || podman network create --internal tyyoj-ide-net >/dev/null
 DETECTED_CF_NET=""
 if podman container exists tyyoj-nginx-prod 2>/dev/null; then
   DETECTED_CF_NET="$(podman inspect tyyoj-nginx-prod --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | awk '{print $1}')"
@@ -123,6 +151,15 @@ for ALT_IMG in $(podman images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null |
 done
 podman image exists localhost/tyyoj-judge:latest || { echo "ERROR: localhost/tyyoj-judge:latest missing after build"; exit 1; }
 echo "[ok] Verified localhost/tyyoj-judge:latest in active Podman store"
+
+podman build -f "$PODMAN_DIR/Containerfile.ide-runner" -t localhost/tyyoj-ide-runner:latest "$PROJECT_DIR"
+for ALT_IMG in $(podman images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '(^|/|_)tyyoj-ide-runner:latest$' || true); do
+  if [[ "$ALT_IMG" != "localhost/tyyoj-ide-runner:latest" ]]; then
+    podman tag "$ALT_IMG" localhost/tyyoj-ide-runner:latest >/dev/null 2>&1 || true
+  fi
+done
+podman image exists localhost/tyyoj-ide-runner:latest || { echo "ERROR: localhost/tyyoj-ide-runner:latest missing after build"; exit 1; }
+echo "[ok] Verified localhost/tyyoj-ide-runner:latest in active Podman store"
 
 echo "Starting infrastructure containers (postgres, redis)..."
 if podman container exists tyyoj-postgres-prod 2>/dev/null && podman container exists tyyoj-redis-prod 2>/dev/null; then
@@ -169,10 +206,13 @@ podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-d
 echo "[ok] Production seed complete"
 
 # ── 8. Start full production stack ──────────────────────────────────────────
-echo "Recreating application containers with newly built images..."
-podman rm -f tyyoj-nginx-prod tyyoj-judge-prod tyyoj-backend-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod >/dev/null 2>&1 || true
+echo "Removing stale orphan judge containers (if any) and recreating application containers..."
+for ORPHAN_J in $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^tyyoj-judge-tyyoj-judge-' || true); do
+  podman rm -f "$ORPHAN_J" >/dev/null 2>&1 || true
+done
+podman rm -f tyyoj-nginx-prod tyyoj-judge-prod tyyoj-ide-runner-prod tyyoj-backend-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod >/dev/null 2>&1 || true
 podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build --no-deps \
-  tyyoj-backend tyyoj-judge tyyoj-realtime tyyoj-media tyyoj-docs nginx
+  tyyoj-ide-runner tyyoj-backend tyyoj-judge tyyoj-realtime tyyoj-media tyyoj-docs nginx
 
 # ── 9. Wait for Nginx/Backend health & online judge on Port 7729 ──────────
 echo "Waiting for health check at http://localhost:7729/api/v2/health..."
@@ -189,6 +229,7 @@ ok = (
     and data.get("environment") == "production"
     and data.get("database") == "up"
     and data.get("redis") == "up"
+    and data.get("ide_runner") == "up"
     and int(data.get("online_judges", 0)) >= 1
 )
 sys.exit(0 if ok else 1)
@@ -210,7 +251,7 @@ PYEOF
 done
 
 # ── 10. Ensure restart policies, optional Cloudflared sync & autostart status
-for c in tyyoj-postgres-prod tyyoj-redis-prod tyyoj-backend-prod tyyoj-judge-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-nginx-prod; do
+for c in tyyoj-postgres-prod tyyoj-redis-prod tyyoj-ide-runner-prod tyyoj-backend-prod tyyoj-judge-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-nginx-prod; do
   podman update --restart=unless-stopped "$c" >/dev/null 2>&1 || true
 done
 

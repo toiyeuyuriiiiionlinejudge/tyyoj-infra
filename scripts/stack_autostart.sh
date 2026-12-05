@@ -152,6 +152,8 @@ start_prod() {
 
   wait_for_podman_ready
   podman network exists tyyoj-net-prod 2>/dev/null || podman network create tyyoj-net-prod >/dev/null
+  podman network exists tyyoj-ide-net 2>/dev/null || podman network create --internal tyyoj-ide-net >/dev/null
+  export IDE_RUNNER_URL="${IDE_RUNNER_URL:-http://tyyoj-ide-runner:8090}"
   export CLOUDFLARED_NETWORK="${CLOUDFLARED_NETWORK:-tyyoj-net-prod}"
   export TYYOJ_CLOUDFLARED_NETWORK="${TYYOJ_CLOUDFLARED_NETWORK:-$CLOUDFLARED_NETWORK}"
   for vol in pg_data redis_data problems_data media_data avatars_data cloudflared_data; do
@@ -181,8 +183,8 @@ start_prod() {
     "SELECT CASE WHEN EXISTS(SELECT 1 FROM misc_config WHERE key='initial_owner_bootstrapped' AND value='true') OR EXISTS(SELECT 1 FROM users WHERE admin_tier='owner') THEN '1' ELSE '0' END;" 2>/dev/null || echo '0')"
   log "Owner bootstrap lock state: $owner_locked (never overwritten on reboot)."
 
-  log "Stage 2: Starting backend, realtime, media, docs..."
-  podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build tyyoj-backend tyyoj-realtime tyyoj-media tyyoj-docs
+  log "Stage 2: Starting ide-runner, backend, realtime, media, docs..."
+  podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build tyyoj-ide-runner tyyoj-backend tyyoj-realtime tyyoj-media tyyoj-docs
   sleep 2
   log "Stage 2b: Starting judge worker..."
   podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build tyyoj-judge
@@ -190,7 +192,7 @@ start_prod() {
   log "Stage 3: Starting Nginx (:7729)..."
   podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build nginx
 
-  for c in tyyoj-postgres-prod tyyoj-redis-prod tyyoj-backend-prod tyyoj-judge-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-nginx-prod; do
+  for c in tyyoj-postgres-prod tyyoj-redis-prod tyyoj-ide-runner-prod tyyoj-backend-prod tyyoj-judge-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-nginx-prod; do
     podman update --restart=unless-stopped "$c" >/dev/null 2>&1 || true
   done
 
@@ -271,6 +273,7 @@ start_dev() {
 
   # Clean stale app processes safely (never touches postgres/redis/volumes)
   run_root_cmd nginx -s stop >/dev/null 2>&1 || true
+  pkill -x tyyoj-ide-runner 2>/dev/null || true
   pkill -x tyyoj-judge 2>/dev/null || true
   pkill -x tyyoj-backend 2>/dev/null || true
   pkill -f "node src/server.js" 2>/dev/null || true
@@ -288,6 +291,10 @@ start_dev() {
   export TYYOJ_BACKGROUNDS_DIR="/var/media/backgrounds"
   export TYYOJ_UPLOAD_TMP_DIR="/tmp/tyyoj_uploads"
   export TYYOJ_CLOUDFLARED_DIR="/var/cloudflared"
+  export IDE_RUNNER_URL="http://127.0.0.1:8090"
+  export IDE_RUNNER_PORT="8090"
+  export IDE_RUNNER_WORK_DIR="/tmp/tyyoj_ide_runner_work"
+  export IDE_RUNNER_SECRET="${IDE_RUNNER_SECRET:-tyyoj-dev-ide-runner-secret}"
   export MEDIA_BASE_URL="http://localhost:7729"
 
   local backend_bin="$PROJECT_DIR/tyyoj-backend/target/release/tyyoj-backend"
@@ -304,7 +311,16 @@ start_dev() {
     return 1
   fi
 
-  log "Stage 2: Starting tyyoj-backend (:8000 / bridge :9999)..."
+  local ide_runner_bin="$PROJECT_DIR/tyyoj-judge/target/release/tyyoj-ide-runner"
+  [[ -f "$ide_runner_bin" ]] || ide_runner_bin="$PROJECT_DIR/tyyoj-judge/target/debug/tyyoj-ide-runner"
+  if [[ ! -x "$ide_runner_bin" ]]; then
+    log "ERROR: Compiled tyyoj-ide-runner binary not found."
+    return 1
+  fi
+
+  log "Stage 2: Starting tyyoj-ide-runner (:8090) and tyyoj-backend (:8000 / bridge :9999)..."
+  mkdir -p "$IDE_RUNNER_WORK_DIR"
+  (cd "$PROJECT_DIR/tyyoj-judge" && setsid "$ide_runner_bin" </dev/null >/tmp/tyyoj-ide-runner.log 2>&1 &)
   (cd "$PROJECT_DIR/tyyoj-backend" && setsid "$backend_bin" </dev/null >/tmp/tyyoj-backend.log 2>&1 &)
   for i in $(seq 1 45); do
     if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then
@@ -362,6 +378,7 @@ stop_dev() {
   log "Stopping TYYOJ host/hybrid stack (preserving PostgreSQL/Redis & volumes)..."
   podman stop tyyoj-cloudflared >/dev/null 2>&1 || true
   run_root_cmd nginx -s stop >/dev/null 2>&1 || true
+  pkill -x tyyoj-ide-runner 2>/dev/null || true
   pkill -x tyyoj-judge 2>/dev/null || true
   pkill -f "node src/server.js" 2>/dev/null || true
   pkill -x tyyoj-backend 2>/dev/null || true

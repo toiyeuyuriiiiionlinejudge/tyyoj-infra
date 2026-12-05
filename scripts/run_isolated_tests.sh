@@ -76,10 +76,11 @@ fi
 
 echo "=== ISOLATED TEST HARNESS (DB: tyyoj_test, Redis DB: 1, Port: 17729) ==="
 TEST_TMP="$(mktemp -d /tmp/tyyoj_test_XXXXXX)"
-mkdir -p "$TEST_TMP"/{problems,media/avatars,media/backgrounds,uploads,cloudflared,nginx_cache,nginx_body,nginx_proxy,nginx_fcgi,nginx_uwsgi,nginx_scgi}
+mkdir -p "$TEST_TMP"/{problems,media/avatars,media/backgrounds,uploads,cloudflared,ide_work,nginx_cache,nginx_body,nginx_proxy,nginx_fcgi,nginx_uwsgi,nginx_scgi}
 chmod 700 "$TEST_TMP/cloudflared"
 
 BACKEND_PID=""
+IDE_RUNNER_PID=""
 REALTIME_PID=""
 MEDIA_PID=""
 JUDGE_PID=""
@@ -90,7 +91,7 @@ cleanup_isolated() {
     if [ -n "$NGINX_PID" ] && kill -0 "$NGINX_PID" 2>/dev/null; then
         /usr/local/bin/nginx -p "$TEST_TMP" -c "$TEST_TMP/test_nginx.conf" -s quit >/dev/null 2>&1 || kill "$NGINX_PID" 2>/dev/null || true
     fi
-    for P in "$JUDGE_PID" "$MEDIA_PID" "$REALTIME_PID" "$BACKEND_PID"; do
+    for P in "$JUDGE_PID" "$IDE_RUNNER_PID" "$MEDIA_PID" "$REALTIME_PID" "$BACKEND_PID"; do
         if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then
             kill "$P" 2>/dev/null || true
         fi
@@ -128,6 +129,10 @@ export TYYOJ_BACKGROUNDS_DIR="$TEST_TMP/media/backgrounds"
 export TYYOJ_UPLOAD_TMP_DIR="$TEST_TMP/uploads"
 export TYYOJ_CLOUDFLARED_DIR="$TEST_TMP/cloudflared"
 export TYYOJ_CLOUDFLARED_CONTAINER="tyyoj-cloudflared-test"
+export IDE_RUNNER_URL="http://127.0.0.1:18090"
+export IDE_RUNNER_PORT="18090"
+export IDE_RUNNER_WORK_DIR="$TEST_TMP/ide_work"
+export IDE_RUNNER_SECRET="tyyoj-test-ide-runner-secret"
 export TYYOJ_REALTIME_INTERNAL_URL="http://127.0.0.1:13000/internal/broadcast"
 export TYYOJ_BACKEND_INTERNAL_URL="http://127.0.0.1:18000"
 export TYYOJ_BASE_URL="http://127.0.0.1:17729"
@@ -343,7 +348,13 @@ JUDGE_BIN="$PROJECT_DIR/tyyoj-judge/target/release/tyyoj-judge"
 if [ ! -f "$JUDGE_BIN" ]; then
     JUDGE_BIN="$PROJECT_DIR/tyyoj-judge/target/debug/tyyoj-judge"
 fi
+IDE_RUNNER_BIN="$PROJECT_DIR/tyyoj-judge/target/release/tyyoj-ide-runner"
+if [ ! -f "$IDE_RUNNER_BIN" ]; then
+    IDE_RUNNER_BIN="$PROJECT_DIR/tyyoj-judge/target/debug/tyyoj-ide-runner"
+fi
 
+(cd "$PROJECT_DIR/tyyoj-judge" && "$IDE_RUNNER_BIN" >"$TEST_TMP/ide_runner.log" 2>&1) &
+IDE_RUNNER_PID=$!
 (cd "$PROJECT_DIR/tyyoj-backend" && "$BACKEND_BIN" >"$TEST_TMP/backend.log" 2>&1) &
 BACKEND_PID=$!
 (cd "$PROJECT_DIR/tyyoj-realtime" && PORT=13000 node src/server.js >"$TEST_TMP/realtime.log" 2>&1) &
@@ -352,7 +363,8 @@ REALTIME_PID=$!
 MEDIA_PID=$!
 
 for _ in $(seq 1 30); do
-    if curl -sf "http://127.0.0.1:18000/api/health" >/dev/null 2>&1; then
+    if curl -sf "http://127.0.0.1:18090/health" >/dev/null 2>&1 \
+        && curl -sf "http://127.0.0.1:18000/api/health" >/dev/null 2>&1; then
         break
     fi
     sleep 0.5

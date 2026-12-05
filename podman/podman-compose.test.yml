@@ -4,6 +4,10 @@ networks:
   tyyoj_test_net:
     name: tyyoj-test-net
     driver: bridge
+  tyyoj_ide_test_net:
+    name: tyyoj-ide-test-net
+    driver: bridge
+    internal: true
 
 services:
   postgres-test:
@@ -71,6 +75,8 @@ services:
       MEDIA_BASE_URL: http://localhost:17729
       TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime-test:3000/internal/broadcast
       TYYOJ_INTERNAL_BROADCAST_SECRET: tyyoj-test-realtime-secret
+      IDE_RUNNER_URL: http://tyyoj-ide-runner-test:8090
+      IDE_RUNNER_SECRET: tyyoj-test-ide-runner-secret
       TYYOJ_SESSION_SECRET: tyyoj-test-session-secret
     ports:
       - "18000:8000"
@@ -84,6 +90,33 @@ services:
       tyyoj_test_net:
         aliases:
           - tyyoj-backend
+      tyyoj_ide_test_net:
+        aliases:
+          - tyyoj-backend-ide
+
+  tyyoj-ide-runner-test:
+    image: localhost/tyyoj-ide-runner:latest
+    build:
+      context: ../../
+      dockerfile: tyyoj-infra/podman/Containerfile.ide-runner
+    container_name: tyyoj-ide-runner-test
+    read_only: true
+    tmpfs:
+      - "/work:rw,exec,nosuid,nodev,mode=1777,size=512m"
+      - "/tmp:rw,noexec,nosuid,nodev,mode=1777,size=128m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TYYOJ_ENV: test
+      IDE_RUNNER_PORT: 8090
+      IDE_RUNNER_WORK_DIR: /work
+      IDE_RUNNER_SECRET: tyyoj-test-ide-runner-secret
+    networks:
+      tyyoj_ide_test_net:
+        aliases:
+          - tyyoj-ide-runner-test
 
   tyyoj-judge-test:
     image: localhost/tyyoj-judge:latest

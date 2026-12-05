@@ -1,0 +1,29 @@
+# Image: tyyoj-ide-runner (Dedicated isolated HTTP sandbox runner for Live IDE)
+FROM docker.io/library/rust:1.85-bookworm AS builder
+ENV RUSTUP_PROFILE=minimal
+RUN rustup set profile minimal && \
+    rustup toolchain install 1.100.0 --profile minimal --no-self-update && \
+    rustup default 1.100.0
+ENV RUSTUP_TOOLCHAIN=1.100.0
+WORKDIR /app
+COPY tyyoj-shared tyyoj-shared
+COPY tyyoj-judge tyyoj-judge
+WORKDIR /app/tyyoj-judge
+RUN cargo build --release --bin tyyoj-ide-runner
+
+FROM docker.io/library/debian:13-slim
+RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential g++ gcc fp-compiler default-jdk-headless python3 ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -r -g 10001 ide && \
+    useradd -r -u 10001 -g ide -d /work -s /usr/sbin/nologin ide && \
+    mkdir -p /work && \
+    chown -R ide:ide /work
+WORKDIR /app
+COPY --from=builder /app/tyyoj-judge/target/release/tyyoj-ide-runner /app/tyyoj-ide-runner
+ENV IDE_RUNNER_WORK_DIR=/work
+ENV IDE_RUNNER_PORT=8090
+EXPOSE 8090
+USER ide
+CMD ["/app/tyyoj-ide-runner"]

@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "10"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "11"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -188,6 +188,8 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 9 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=10 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 10 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=11 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 11 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
         "$(psql_val "$db_url" "SELECT lower(encode(checksum, 'hex')) FROM _sqlx_migrations WHERE version = 1;")" "$EXPECTED_SHA384"
     assert_eq "$label: auth_groups table exists" \
@@ -206,10 +208,12 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'ide_cloud_files' AND indexname = 'idx_ide_cloud_files_user_folder';")" "1"
     assert_eq "$label: contest_security_events table removed" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'contest_security_events';")" "0"
-    for col in comment_mute internal_notes background_url background_opacity background_blur; do
+    for col in comment_mute internal_notes background_url background_opacity background_blur school website_url; do
         assert_eq "$label: profiles.${col} column exists" \
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = '${col}';")" "1"
     done
+    assert_eq "$label: misc_config base_url seeded" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM misc_config WHERE key = 'base_url';")" "1"
     for col in anticheat_enabled anticheat_auto_ban anticheat_similarity_threshold anticheat_flag_threshold anticheat_ban_duration_minutes testcase_visibility; do
         assert_eq "$label: contests.${col} column exists" \
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contests' AND column_name = '${col}';")" "1"
