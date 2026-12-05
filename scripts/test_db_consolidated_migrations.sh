@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "11"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "12"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -190,6 +190,10 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 10 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=11 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 11 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=12 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 12 AND success = TRUE;")" "1"
+    assert_eq "$label: profiles.rating default is 0" \
+        "$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'rating';")" "0"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
         "$(psql_val "$db_url" "SELECT lower(encode(checksum, 'hex')) FROM _sqlx_migrations WHERE version = 1;")" "$EXPECTED_SHA384"
     assert_eq "$label: auth_groups table exists" \
@@ -339,6 +343,42 @@ assert_eq "Test B: p2 legacy star 5 converted to difficulty_rating 2400" \
     "$(psql_val "$REBASELINE_DB_URL" "SELECT difficulty_rating FROM problems WHERE code = 'p2';")" "2400"
 assert_eq "Test B: _sqlx_migrations_legacy_backup archived 18 legacy rows" \
     "$(psql_val "$REBASELINE_DB_URL" "SELECT COUNT(*) FROM _sqlx_migrations_legacy_backup WHERE version BETWEEN 1 AND 18;")" "18"
+
+# ------------------------------------------------------------------------------
+# Test C: Migration 012 default-0 & untouched-1500 reset (preserving rated users)
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test C] Migration 012 unrated 1500 reset & rated history preservation..."
+psql "$FRESH_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM _sqlx_migrations WHERE version = 12;
+ALTER TABLE profiles ALTER COLUMN rating SET DEFAULT 1500;
+INSERT INTO users (username, email, password_hash, is_active, is_staff, is_superuser) VALUES
+    ('mig_unrated', 'mig_unrated@test.local', 'x', TRUE, FALSE, FALSE),
+    ('mig_rated_1500', 'mig_rated_1500@test.local', 'x', TRUE, FALSE, FALSE),
+    ('mig_rated_1820', 'mig_rated_1820@test.local', 'x', TRUE, FALSE, FALSE);
+INSERT INTO profiles (user_id, rating) VALUES
+    ((SELECT id FROM users WHERE username = 'mig_unrated'), 1500),
+    ((SELECT id FROM users WHERE username = 'mig_rated_1500'), 1500),
+    ((SELECT id FROM users WHERE username = 'mig_rated_1820'), 1820);
+INSERT INTO contests (key, name, start_time, end_time, format, is_rated)
+VALUES ('mig_c1', 'Migration Rated Contest', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour', 'ICPC', TRUE);
+INSERT INTO contest_registrations (contest_id, user_id, rating_delta)
+VALUES ((SELECT id FROM contests WHERE key = 'mig_c1'), (SELECT id FROM users WHERE username = 'mig_rated_1500'), 0);
+SQL
+
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$FRESH_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+assert_eq "Test C: profiles.rating default restored to 0" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'rating';")" "0"
+assert_eq "Test C: unrated 1500 account reset to 0" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT p.rating FROM profiles p JOIN users u ON u.id = p.user_id WHERE u.username = 'mig_unrated';")" "0"
+assert_eq "Test C: rated 1500 account with contest history preserved" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT p.rating FROM profiles p JOIN users u ON u.id = p.user_id WHERE u.username = 'mig_rated_1500';")" "1500"
+assert_eq "Test C: higher rated account preserved" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT p.rating FROM profiles p JOIN users u ON u.id = p.user_id WHERE u.username = 'mig_rated_1820';")" "1820"
 
 echo ""
 echo "ALL CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS PASSED!"

@@ -21,15 +21,29 @@ assert res.get("status") == "success", "Admin login status not success"
 token = res.get("token")
 print(f"   Received Session Token: {token}")
 
-# 2. Test Registration & Activation
+# 2. Test Registration, Activation & Default Initial Rating == 0
 new_user = f"user_{int(hash('demo')) % 10000}"
-status, res = make_req("/auth/register", {
+status, res = request_json_tuple("POST", "/api/v2/register", data={
     "username": new_user,
     "email": f"{new_user}@tyyoj.local",
     "password": "TyyoJ_SecurePass#2026!"
 })
 print(f"2. Registration Status: {status}")
 assert status == 200, f"Registration failed: {res}"
+reg_user_obj = res.get("user") or {}
+assert reg_user_obj.get("rating") == 0, (
+    f"Expected newly registered user.rating == 0 from POST /api/v2/register, got {reg_user_obj}"
+)
+new_user_token = res.get("token")
+assert new_user_token, f"No token returned on /api/v2/register: {res}"
+
+me_status, me_res = request_json_tuple("GET", "/api/v2/me", token=new_user_token)
+assert me_status == 200, f"GET /api/v2/me failed for freshly registered user: {me_status} {me_res}"
+me_data = me_res.get("data") or {}
+assert me_data.get("rating") == 0, (
+    f"Expected freshly registered user rating == 0 from GET /api/v2/me, got {me_data}"
+)
+print("2b. Freshly registered account rating == 0 verified on POST /api/v2/register and GET /api/v2/me.")
 
 # 3. Test API Token Format (tyyoj_<hex>)
 assert token.startswith("tyyoj_"), f"Token {token} does not start with tyyoj_"

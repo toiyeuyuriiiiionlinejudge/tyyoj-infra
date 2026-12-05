@@ -291,7 +291,12 @@ def main():
     assert rate_res["participants_rated"] == 2
     sb_rated = http_json(f"/contest/{contest_key}/scoreboard", token=admin_token, expected_status=200)["data"]
     assert all(r.get("rating_delta") is not None for r in sb_rated["standings"])
-    print_pass("Verified contest clone, make-problems-public, ZIP archive download, and Elo rating deltas")
+    for uname in (u1_name, u2_name):
+        prof = http_json(f"/user/{uname}", token=admin_token, expected_status=200)["data"]
+        assert prof.get("rating", 0) >= 1450, (
+            f"Expected unrated newcomer '{uname}' seeded at 1500 after first rated contest, got rating={prof.get('rating')}"
+        )
+    print_pass("Verified contest clone, make-problems-public, ZIP archive download, and newcomer 1500-seeded Elo rating updates")
 
     # 10. Soft-delete, Recover, and Hard Cleanup
     http_json(f"/admin/contests/{contest_key}", method="DELETE", token=admin_token, expected_status=200)

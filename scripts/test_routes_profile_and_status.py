@@ -201,4 +201,27 @@ assert "/contest/:key/problem/:code" in (frontend_src / "App.tsx").read_text(enc
 )
 print("✓ 9. Contest problem route parity verified in frontend.")
 
+# 10. Verify static promotional feature cards and admin telemetry banner remain removed
+removed_promo_strings = [
+    "Máy chấm tự động siêu tốc",
+    "Cập nhật thời gian thực",
+    "Hiển thị công thức toán học và biểu đồ hình học",
+    "6 Hệ Thức Chấm Thi",
+    "Đóng Băng Bảng Xếp Hạng",
+    "Thuật Toán Elo MMR",
+    "Thi Ảo & Theo Dõi",
+    "Lớp Học & Đội Tuyển",
+    "Kỳ Thi Nội Bộ Nhóm",
+    "Kho Đề Dùng Chung",
+    "Lời Giải Chi Tiết",
+    "Tổng Kết Kỳ Thi",
+    "Thông Báo Kỳ Thi",
+    "Thông số kỹ thuật (Chỉ Quản trị viên)",
+    "Đang hiển thị thông số quản trị viên.",
+]
+for promo in removed_promo_strings:
+    assert promo not in bundle_text, f"Removed promotional/telemetry copy '{promo}' leaked back into built dist bundle!"
+    assert promo not in i18n_content, f"Removed promotional/telemetry copy '{promo}' still present in I18nContext.tsx!"
+print("✓ 10. Removed promotional feature cards & admin telemetry banner verified absent from source & dist bundle.")
+
 print("\nSUCCESS: All routes, profile, status redaction, auto-sync, bilingual & gitignore requirements verified!")

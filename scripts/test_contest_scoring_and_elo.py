@@ -28,4 +28,17 @@ prob = elo_win_prob(1500, 1500)
 assert round(prob, 2) == 0.50
 print("2. Elo expected win probability verified (0.50 for equal ratings).")
 
+
+def elo_effective_rating(r):
+    """Use 1500 internal Elo baseline seed only for unrated (rating == 0) math."""
+    return 1500.0 if r <= 0 else float(r)
+
+
+eff_a = elo_effective_rating(0)
+eff_b = elo_effective_rating(1500)
+exp_rank_newcomer = 1.0 + elo_win_prob(eff_b, eff_a)
+new_rating_newcomer = round(eff_a + (exp_rank_newcomer - 1.0) * 16.0)
+assert new_rating_newcomer == 1508, f"Expected first-contest rating 1508, got {new_rating_newcomer}"
+print("3. Unrated (0) newcomer first-contest 1500 Elo seed verified (new_rating=1508).")
+
 print("SUCCESS: Contest scoring and Elo algorithms verified!")
