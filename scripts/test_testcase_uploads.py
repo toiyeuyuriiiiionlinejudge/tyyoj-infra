@@ -86,7 +86,7 @@ def main():
                 "short_circuit": False,
             },
             token=admin_token,
-            expected_status=200,
+            expected_status=201,
         )
     print_pass(f"Created temporary problems {THEMIS_CODE} and {CF_CODE}")
 

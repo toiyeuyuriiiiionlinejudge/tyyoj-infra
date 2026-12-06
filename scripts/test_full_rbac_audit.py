@@ -109,7 +109,7 @@ def main() -> None:
                 "authors": ["admin"],
             },
             token=owner_token,
-            expected_status=200,
+            expected_status=201,
         )
         # Upload a non-pretest testcase directly to priv_prob data to assert sample hiding
         api_json(
@@ -136,7 +136,7 @@ def main() -> None:
                 "publish_date": "2099-01-01T00:00:00Z",
             },
             token=owner_token,
-            expected_status=200,
+            expected_status=201,
         )
 
         # Guest -> 401 on private/future problem, /api/problems/import/polygon, /admin/problems, /data

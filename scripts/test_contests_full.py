@@ -65,7 +65,7 @@ def main():
             "is_public": False,
         },
         token=admin_token,
-        expected_status=200,
+        expected_status=201,
     )
     print_pass(f"Created temporary problem '{prob_code}' (initially private)")
 

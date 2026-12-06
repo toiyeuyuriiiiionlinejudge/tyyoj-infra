@@ -240,7 +240,7 @@ def test_6_admin_crud_entities(admin_token):
         "memory_limit": 65536,
         "points": 100,
         "is_public": True,
-    }, token=admin_token)
+    }, token=admin_token, expected_status=201)
     if create_prob.get("status") != "success":
         print_fail(f"Failed to create problem via admin API: {create_prob}")
 

@@ -615,7 +615,7 @@ def test_contest_anticheat_and_realtime(
             "testcase_visibility": "everyone",
         },
         token=admin_token,
-        expected_status=200,
+        expected_status=201,
     )
     created_problems.append(prob_code)
 

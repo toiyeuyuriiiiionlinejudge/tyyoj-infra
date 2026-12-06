@@ -491,7 +491,7 @@ async function main() {
           ].join('\n'),
         }),
       });
-      assert.equal(createRes.status, 200, `Expected 200 creating ephemeral hidden directive test problem, got ${createRes.status}`);
+      assert.equal(createRes.status, 201, `Expected 201 creating ephemeral hidden directive test problem, got ${createRes.status}`);
 
       await bidi.evalJs(ctx, `(() => { localStorage.setItem('tyyoj-lang', 'vi'); return true; })()`);
       await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/problem/${hiddenProbCode}`, wait: 'complete' });

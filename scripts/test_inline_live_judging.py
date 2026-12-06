@@ -413,7 +413,7 @@ def main() -> None:
                 "short_circuit": False,
             },
             token=admin_token,
-            expected_status=200,
+            expected_status=201,
         )
         try:
             zip_files: dict[str, str] = {}

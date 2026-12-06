@@ -68,7 +68,7 @@ def find_problem_in_listing(endpoint: str, code: str, token: str | None = None) 
 
 def assert_problem_rating(
     code: str,
-    expected_rating: int,
+    expected_rating: int | None,
     expected_tier: str | None,
     admin_token: str,
     check_listings: bool = True,
@@ -208,39 +208,50 @@ def main():
         assert_sanitized_error(bad_resp, f"bad_legacy_diff={bad_legacy_diff}")
     print_pass("Rejected malicious pdf_url schemes, out-of-range ratings (-1, 4001), and invalid legacy difficulty (0, 6)")
 
-    # 2b. Omitted rating defaults to 800 ('newbie'); boundary values 0..4000 accepted
+    # 2b. Omitted rating defaults to None ('unrated'); 0 normalizes to None ('unrated'); 1..4000 accepted
     http_json(
         "/admin/problems",
         method="POST",
         data={
             "code": DEFAULT_RATING_CODE,
             "name": "Default Rating Verification",
-            "description": "Verify omitted rating defaults to 800 newbie.",
+            "description": "Verify omitted rating defaults to unrated (None).",
             "is_public": True,
         },
         token=admin_token,
-        expected_status=200,
+        expected_status=201,
     )
-    assert_problem_rating(DEFAULT_RATING_CODE, 800, "newbie", admin_token)
+    assert_problem_rating(DEFAULT_RATING_CODE, None, "unrated", admin_token)
 
-    for boundary_rating in (0, 4000):
+    for boundary_input, expected_val, expected_tier_val in (
+        (0, None, "unrated"),
+        (1, 1, "newbie"),
+        (4000, 4000, "grandmaster"),
+    ):
         http_json(
             f"/admin/problem/{DEFAULT_RATING_CODE}",
             method="PUT",
-            data={"difficulty_rating": boundary_rating},
+            data={"difficulty_rating": boundary_input},
             token=admin_token,
             expected_status=200,
         )
-        assert_problem_rating(DEFAULT_RATING_CODE, boundary_rating, None, admin_token, check_listings=False)
+        assert_problem_rating(
+            DEFAULT_RATING_CODE,
+            expected_val,
+            expected_tier_val,
+            admin_token,
+            check_listings=False,
+        )
 
     http_json(
         f"/admin/problem/{DEFAULT_RATING_CODE}",
         method="PUT",
-        data={"difficulty_rating": 800},
+        data={"difficulty_rating": None},
         token=admin_token,
         expected_status=200,
     )
-    print_pass("Omitted rating defaults to 800 ('newbie') and boundary ratings (0, 4000) persist cleanly")
+    assert_problem_rating(DEFAULT_RATING_CODE, None, "unrated", admin_token)
+    print_pass("Omitted/0/null ratings normalize to Unrated (None) and bounds (1, 4000) persist cleanly")
 
     # 2c. Legacy star difficulty fallback: {"difficulty": 4} -> 2000 ('candidate_master')
     http_json(
@@ -254,7 +265,7 @@ def main():
             "is_public": True,
         },
         token=admin_token,
-        expected_status=200,
+        expected_status=201,
     )
     assert_problem_rating(LEGACY_RATING_CODE, 2000, "candidate_master", admin_token)
     print_pass("Legacy difficulty=4 auto-converted to difficulty_rating=2000 ('candidate_master')")
@@ -291,7 +302,7 @@ def main():
         "testers": [],
         "banned_users": ["contestant"],
     }
-    created = http_json("/admin/problems", method="POST", data=create_payload, token=admin_token, expected_status=200)
+    created = http_json("/admin/problems", method="POST", data=create_payload, token=admin_token, expected_status=201)
     if created.get("code") != TEST_CODE:
         print_fail(f"Unexpected create response: {created}")
     print_pass(f"Created wpadmin problem {TEST_CODE} (id={created.get('id')})")

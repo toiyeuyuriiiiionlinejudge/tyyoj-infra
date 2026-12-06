@@ -142,7 +142,7 @@ def main() -> None:
         "/admin/problems",
         method="POST",
         token=admin_token,
-        expected_status=200,
+        expected_status=201,
         data={
             "code": prob_code,
             "name": f"A Plus B ({prob_code})",

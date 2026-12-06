@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "12"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "13"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -192,6 +192,8 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 11 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=12 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 12 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=13 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 13 AND success = TRUE;")" "1"
     assert_eq "$label: profiles.rating default is 0" \
         "$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'rating';")" "0"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
@@ -235,17 +237,28 @@ verify_consolidated_schema_state() {
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = '${col}';")" "1"
     done
 
+    for col in checker_status checker_compile_log checker_updated_at; do
+        assert_eq "$label: problem_data.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problem_data' AND column_name = '${col}';")" "1"
+    done
+    assert_eq "$label: submissions.public_id column exists" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submissions' AND column_name = 'public_id';")" "1"
+    assert_eq "$label: idx_submissions_public_id exists" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'submissions' AND indexname = 'idx_submissions_public_id';")" "1"
+
     assert_eq "$label: problems.difficulty_rating data_type" \
         "$(psql_val "$db_url" "SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = 'difficulty_rating';")" "integer"
+    assert_eq "$label: problems.difficulty_rating is_nullable" \
+        "$(psql_val "$db_url" "SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = 'difficulty_rating';")" "YES"
 
     local def_val
     def_val="$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = 'difficulty_rating';")"
     case "$def_val" in
-        800|800::*)
-            echo "  [PASS] $label: problems.difficulty_rating default ($def_val)"
+        ""|NULL*)
+            echo "  [PASS] $label: problems.difficulty_rating default is NULL (Unrated)"
             ;;
         *)
-            echo "FAILED [$label: problems.difficulty_rating default]: expected 800, got '$def_val'" >&2
+            echo "FAILED [$label: problems.difficulty_rating default]: expected NULL/empty, got '$def_val'" >&2
             exit 1
             ;;
     esac
@@ -379,6 +392,38 @@ assert_eq "Test C: rated 1500 account with contest history preserved" \
     "$(psql_val "$FRESH_DB_URL" "SELECT p.rating FROM profiles p JOIN users u ON u.id = p.user_id WHERE u.username = 'mig_rated_1500';")" "1500"
 assert_eq "Test C: higher rated account preserved" \
     "$(psql_val "$FRESH_DB_URL" "SELECT p.rating FROM profiles p JOIN users u ON u.id = p.user_id WHERE u.username = 'mig_rated_1820';")" "1820"
+
+# ------------------------------------------------------------------------------
+# Test D: Migration 013 nullable problem ratings, checker cols & 64-char hash backfill
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test D] Migration 013 nullable problem ratings & submission public_id backfill..."
+psql "$FRESH_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM _sqlx_migrations WHERE version = 13;
+ALTER TABLE problems DROP CONSTRAINT IF EXISTS chk_problems_difficulty_rating;
+ALTER TABLE problems ALTER COLUMN difficulty_rating SET DEFAULT 800;
+DROP INDEX IF EXISTS idx_submissions_public_id;
+ALTER TABLE submissions DROP COLUMN IF EXISTS public_id;
+INSERT INTO problems (code, name, description, difficulty_rating) VALUES
+    ('mig013_zero', 'Legacy Zero Problem', '', 0),
+    ('mig013_rated', 'Legacy Rated Problem', '', 1600);
+INSERT INTO submissions (problem_id, user_id, language, source_code) VALUES
+    ((SELECT id FROM problems WHERE code = 'mig013_zero'), (SELECT id FROM users WHERE username = 'mig_unrated'), 'CPP14', 'int main(){}');
+SQL
+
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$FRESH_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+assert_eq "Test D: problems.difficulty_rating nullable restored" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'problems' AND column_name = 'difficulty_rating';")" "YES"
+assert_eq "Test D: difficulty_rating <= 0 reset to NULL (Unrated)" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT COALESCE(difficulty_rating::TEXT, 'NULL') FROM problems WHERE code = 'mig013_zero';")" "NULL"
+assert_eq "Test D: rated 1600 problem preserved" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT difficulty_rating FROM problems WHERE code = 'mig013_rated';")" "1600"
+assert_eq "Test D: submission null public_id backfilled to 64-char SHA-256 hex" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT LENGTH(public_id) FROM submissions WHERE problem_id = (SELECT id FROM problems WHERE code = 'mig013_zero');")" "64"
 
 echo ""
 echo "ALL CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS PASSED!"

@@ -18,4 +18,5 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /app/tyyoj-judge/target/release/tyyoj-judge /app/tyyoj-judge
+COPY tyyoj-shared/assets/testlib.h /usr/local/include/testlib.h
 CMD ["/app/tyyoj-judge"]

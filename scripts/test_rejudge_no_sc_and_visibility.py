@@ -94,7 +94,7 @@ def main() -> None:
             "partial_points": True,
         },
         token=admin_token,
-        expected_status=200,
+        expected_status=201,
     )
     if created_standalone.get("status") != "success":
         print_fail(f"Failed creating {standalone_code}: {created_standalone}")
@@ -185,7 +185,7 @@ def main() -> None:
             "short_circuit": False,
         },
         token=admin_token,
-        expected_status=200,
+        expected_status=201,
     )
     batch_zip = make_zip({
         "1.in": "1 1\n",
