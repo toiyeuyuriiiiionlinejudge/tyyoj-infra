@@ -17,6 +17,49 @@ fi
 PROJECT_DIR="$TYYOJ_ROOT"
 export TYYOJ_ROOT TYYOJ_INFRA_DIR="$INFRA_DIR"
 
+TYYOJ_COMPACT_LOG="${TYYOJ_COMPACT_LOG:-0}"
+ISOLATED_MODE=0
+for arg in "$@"; do
+    case "$arg" in
+        --quiet-log|--compact) TYYOJ_COMPACT_LOG=1 ;;
+        --isolated-suites) ISOLATED_MODE=1 ;;
+    esac
+done
+export TYYOJ_COMPACT_LOG
+
+run_compact_step() {
+    local label="$1"
+    shift
+    if [ "${TYYOJ_COMPACT_LOG:-0}" = "1" ]; then
+        local tmp_log rc=0
+        tmp_log="$(mktemp "${TMPDIR:-/tmp}/tyyoj_test_step_XXXXXX.log")"
+        "$@" >"$tmp_log" 2>&1 || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            local lines
+            lines="$(wc -l < "$tmp_log")"
+            rm -f "$tmp_log"
+            echo "[PASS] ${label} (${lines} lines)"
+        else
+            echo "[FAIL] ${label} (exit=${rc})" >&2
+            tail -n 80 "$tmp_log" >&2
+            rm -f "$tmp_log"
+            return "$rc"
+        fi
+    else
+        "$@"
+    fi
+}
+
+run_suite() {
+    local label="$1"
+    shift
+    flush_rate_limits
+    run_compact_step "$label" "$@"
+    if [ "${TYYOJ_COMPACT_LOG:-0}" != "1" ]; then
+        echo ""
+    fi
+}
+
 # Production Safety Guard: Abort immediately if targeting production env or non-test DB
 for VAR_VAL in "${TYYOJ_ENV:-}" "${NODE_ENV:-}"; do
     LOWER_VAL="$(printf '%s' "$VAR_VAL" | tr '[:upper:]' '[:lower:]')"
@@ -46,198 +89,47 @@ flush_rate_limits() {
 run_isolated_suites() {
     echo "=== RUNNING ALL 38 ISOLATED E2E VERIFICATION SUITES (ENV=${TYYOJ_ENV}, URL=${TYYOJ_BASE_URL}) ==="
 
-    # 5. Auth, Tokens, RBAC
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_auth_and_2fa.py"
-    echo ""
-
-    # 6. Route Security & Privilege Escalation Guards
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_route_security.py"
-    echo ""
-
-    # 7. Socket.IO & TCP Bridge
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_socketio_and_bridge.py"
-    echo ""
-
-    # 8. Offline LaTeX & KaTeX Rendering
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_latex_rendering.py"
-    echo ""
-
-    # 9. End-to-End Features, Scoreboard, Elo & Moderation
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_e2e_features.py"
-    echo ""
-
-    # 10. Security, Error Sanitization & Anti-Fingerprinting
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_security_and_public_content.py"
-    echo ""
-
-    # 11. SQL Injection Hardening, Password Strength & Auth Form Audit
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_sqli_and_auth_hardening.py"
-    echo ""
-
-    # 12. Memory Limit Enforcement (MLE), 6-Language Support & Branding Audit
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_mle_and_languages.py"
-    echo ""
-
-    # 13. Submissions/Status Routes, Role-Based Judge Telemetry, User Profile & Bilingual Support
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_routes_profile_and_status.py"
-    echo ""
-
-    # 14. Full Bilingual Parity, Content Translations Schema & Management API
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_bilingual_and_translations.py"
-    echo ""
-
-    # 15. Podman-Isolated Live IDE, Resource Enforcement & Admin Management Dashboard
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_liveide_and_admin.py"
-    echo ""
-
-    # 16. WPAdmin Problem Creation/Editing, Numeric Difficulty Rating, Roles, Bans & Embedded PDF Statement
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_problem_admin_and_pdf.py"
-    echo ""
-
-    # 17. Testcase ZIP Uploads (Themis & Codeforces/Polygon), Editing Data UI, File I/O & Live Judging
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_testcase_uploads.py"
-    echo ""
-
-    # 18. Full Organization Subsystem (Directory, Workspace, Join Requests, Quotas, Tags & Admin UI)
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_organizations.py"
-    echo ""
-
-    # 19. Strict 3-Form Brand Allowlist & Native WebP Logo Pipeline Verification
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_brand_and_webp.py"
-    echo ""
-
-    # 20. User Settings (/settings), Custom Script Isolation & Navbar/Page Toggle Cleanup
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_user_settings.py"
-    echo ""
-
-    # 21. Admin Hierarchy, Tier Quotas & Universal Media Library (64-Char IDs, Base URL, Safe Serving)
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_media_and_admin_hierarchy.py"
-    echo ""
-
-    # 22. Security Hardening, Multi-Layer Rate Limiting, 2FA Anti-Replay, SSRF & Chunked File Uploads
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_security_hardening_and_chunk_upload.py"
-    echo ""
-
-    # 23. Responsive Layout, Navbar Single-Line & Anti-Overflow Verification Across Viewports
-    flush_rate_limits
-    node "$SCRIPT_DIR/test_responsive_layout.mjs"
-    echo ""
-
-    # 24. Full Contest Subsystem (Hub, Detail View, Access Gating, Submission Limits, Admin Manager)
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_contests_full.py"
-    echo ""
-
-    # 25. User Avatar System (1:1 WebP Pipeline) & Script Injection / CSP Hardening
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_avatar_and_xss_protection.py"
-    echo ""
-
-    # 26. Active Script-Injection Rejection & Web GUI Judge Server Creation/Rotation
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_script_blocking_and_judge_gui.py"
-    echo ""
-
-    # 27. Full Blog Subsystem (Blog CRUD, Bilingual, Tags, Comments, XSS Blocking)
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_blog_full.py"
-    echo ""
-
-    # 28. Phase 1: Health, Real Problem Samples, Redis Cache/Single-Flight, Pagination & UX Quick Wins
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_phase1_ux_and_cache.py"
-    echo ""
-
-    # 29. Cloudflared Web UI Configuration, Podman Lifecycle, Port 7729 Ingress & Production Isolation Guards
-    flush_rate_limits
-    python3 "$SCRIPT_DIR/test_cloudflared_and_prod_isolation.py"
-    echo ""
-
-    # 30. One-Time .env Owner Bootstrap Lock, Admin Users/Groups CRUD & Strict Owner Protection
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_admin_accounts_and_bootstrap.py"
-    echo ""
-
-    # 31. Organization RBAC, Capability Flags, Cross-Org IDOR & Admin Promotion/Demotion
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_organization_permissions.py"
-    echo ""
-
-    # 32. Full-Site 5-Tier RBAC, Isolation, Scoreboard Freeze & Realtime/Media Security Audit
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_full_rbac_audit.py"
-    echo ""
-
-    # 33. Auth Login/Register, Contest Similarity Anti-Cheat & Full-Page Screenshot Shield
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_auth_anticheat_and_shield.py"
-    echo ""
-
-    # 34. Rebuilt Live IDE, Markdown/LaTeX Directives, Server Track Totals & Custom User Background
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_ide_markdown_and_background.py"
-    echo ""
-
-    # 35. Unified Problem/LiveIDE Multi-Testcase Runner & Cloud Code Storage API
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_ide_cloud_and_runner.py"
-    echo ""
-
-    # 36. Inline Live Judging Progress, Redis Pub/Sub, Socket.IO & Score Card E2E
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_inline_live_judging.py"
-    echo ""
-
-    # 37. No Implicit SC, Non-Stuck Priority Rejudge Queue & Configurable Submission Visibility
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_rejudge_no_sc_and_visibility.py"
-    echo ""
-
-    # 38. DB Error Logging, Secret Redaction, RBAC Diagnostics & Cloudflared Socket Control
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_error_logging_and_cloudflared.py"
-    echo ""
-
-    # 39. Dedicated tyyoj-ide-runner, Judge Grading, Media Magic Bytes, Profile Settings & Admin BASE_URL
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_ide_profile_media_and_base_url.py"
-    echo ""
-
-    # 40. Bundled testlib.h Custom Checker, Unrated Problem Creation, Last-Code Auto-Load & 64-char Sub Hashes
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_custom_checker_unrated_last_code_and_sub_hash.py"
-    echo ""
-
-    # 41. Pretest Judging, Virtual Full Exception, Auto/Manual System Testing & Pretest Point Normalization
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_pretest_and_system_test.py"
-    echo ""
-
-    # 42. Per-Judge Auto-Start Watchdog, Crash Reporting & Automatic Circuit Breaker
-    flush_rate_limits
-    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_judge_autostart_circuit_breaker.py"
-    echo ""
+    run_suite "5. Auth, Tokens, RBAC" python3 "$SCRIPT_DIR/test_auth_and_2fa.py"
+    run_suite "6. Route Security & Privilege Guards" python3 "$SCRIPT_DIR/test_route_security.py"
+    run_suite "7. Socket.IO & TCP Bridge" python3 "$SCRIPT_DIR/test_socketio_and_bridge.py"
+    run_suite "8. Offline LaTeX & KaTeX Rendering" python3 "$SCRIPT_DIR/test_latex_rendering.py"
+    run_suite "9. End-to-End Features, Scoreboard & Elo" python3 "$SCRIPT_DIR/test_e2e_features.py"
+    run_suite "10. Security, Error Sanitization & Content" python3 "$SCRIPT_DIR/test_security_and_public_content.py"
+    run_suite "11. SQLi Hardening & Auth Audit" python3 "$SCRIPT_DIR/test_sqli_and_auth_hardening.py"
+    run_suite "12. MLE, 6-Language Support & Branding" python3 "$SCRIPT_DIR/test_mle_and_languages.py"
+    run_suite "13. Submissions, Judge Telemetry & Bilingual" python3 "$SCRIPT_DIR/test_routes_profile_and_status.py"
+    run_suite "14. Bilingual Parity & Content Translations" python3 "$SCRIPT_DIR/test_bilingual_and_translations.py"
+    run_suite "15. Podman Live IDE & Admin Dashboard" python3 "$SCRIPT_DIR/test_liveide_and_admin.py"
+    run_suite "16. Problem Admin & Embedded PDF" python3 "$SCRIPT_DIR/test_problem_admin_and_pdf.py"
+    run_suite "17. Testcase ZIPs, Data UI & Live Judging" python3 "$SCRIPT_DIR/test_testcase_uploads.py"
+    run_suite "18. Organizations Subsystem & Quotas" python3 "$SCRIPT_DIR/test_organizations.py"
+    run_suite "19. 3-Form Brand Allowlist & WebP Logo" python3 "$SCRIPT_DIR/test_brand_and_webp.py"
+    run_suite "20. User Settings & Custom Script Isolation" python3 "$SCRIPT_DIR/test_user_settings.py"
+    run_suite "21. Admin Hierarchy & Universal Media" python3 "$SCRIPT_DIR/test_media_and_admin_hierarchy.py"
+    run_suite "22. Rate Limiting, 2FA Anti-Replay & Uploads" python3 "$SCRIPT_DIR/test_security_hardening_and_chunk_upload.py"
+    run_suite "23. Responsive Layout & Anti-Overflow" node "$SCRIPT_DIR/test_responsive_layout.mjs"
+    run_suite "24. Full Contest Subsystem" python3 "$SCRIPT_DIR/test_contests_full.py"
+    run_suite "25. Avatar WebP Pipeline & CSP Hardening" python3 "$SCRIPT_DIR/test_avatar_and_xss_protection.py"
+    run_suite "26. Script-Injection Rejection & Judge GUI" python3 "$SCRIPT_DIR/test_script_blocking_and_judge_gui.py"
+    run_suite "27. Full Blog Subsystem" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_blog_full.py"
+    run_suite "28. Health, Samples, Cache & UX Wins" python3 "$SCRIPT_DIR/test_phase1_ux_and_cache.py"
+    run_suite "29. Cloudflared, Podman Lifecycle & Port 7729" python3 "$SCRIPT_DIR/test_cloudflared_and_prod_isolation.py"
+    run_suite "30. Owner Bootstrap, Admin Users & Groups" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_admin_accounts_and_bootstrap.py"
+    run_suite "31. Org RBAC, Capabilities & Cross-Org IDOR" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_organization_permissions.py"
+    run_suite "32. Full-Site 5-Tier RBAC & Realtime Audit" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_full_rbac_audit.py"
+    run_suite "33. Auth, Contest Similarity & Shield" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_auth_anticheat_and_shield.py"
+    run_suite "34. Live IDE, Markdown/LaTeX & Background" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_ide_markdown_and_background.py"
+    run_suite "35. Unified Runner & Cloud Code Storage" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_ide_cloud_and_runner.py"
+    run_suite "36. Inline Live Judging & Socket.IO" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_inline_live_judging.py"
+    run_suite "37. No Implicit SC, Priority Rejudge & Vis" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_rejudge_no_sc_and_visibility.py"
+    run_suite "38. DB Error Logging & Cloudflared Control" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_error_logging_and_cloudflared.py"
+    run_suite "39. IDE Runner, Judge Grading & Base URL" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_ide_profile_media_and_base_url.py"
+    run_suite "40. Custom Checker, Unrated & Sub Hash" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_custom_checker_unrated_last_code_and_sub_hash.py"
+    run_suite "41. Pretest Judging & System Testing" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_pretest_and_system_test.py"
+    run_suite "42. Judge Auto-Start & Circuit Breaker" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_judge_autostart_circuit_breaker.py"
 }
 
-if [ "${1:-}" = "--isolated-suites" ]; then
+if [ "$ISOLATED_MODE" -eq 1 ]; then
     run_isolated_suites
     echo "=========================================================="
     echo "  ALL 38 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
@@ -256,24 +148,33 @@ if [ -f "$HOME/.cargo/env" ]; then
     source "$HOME/.cargo/env"
 fi
 for CRATE_DIR in "$PROJECT_DIR/tyyoj-shared" "$PROJECT_DIR/tyyoj-judge" "$PROJECT_DIR/tyyoj-backend"; do
-    echo "Checking Rust workspace: $(basename "$CRATE_DIR")..."
-    (cd "$CRATE_DIR" && cargo clippy --all-targets --all-features -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet)
+    crate_name="$(basename "$CRATE_DIR")"
+    if [ "${TYYOJ_COMPACT_LOG:-0}" = "1" ]; then
+        run_compact_step "Rust clippy+doc ($crate_name)" bash -c 'cd "$1" && cargo clippy --quiet --all-targets --all-features -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet' _ "$CRATE_DIR"
+    else
+        echo "Checking Rust workspace: ${crate_name}..."
+        (cd "$CRATE_DIR" && cargo clippy --all-targets --all-features -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet)
+    fi
 done
 
-echo "Checking Frontend TypeScript, ESLint (--max-warnings=0), unit tests & Vite build..."
-(cd "$PROJECT_DIR/tyyoj-frontend" && npx tsc --noEmit && npm run lint && npm test && npm run build >/tmp/tyyoj-vite-check.log 2>&1)
-if grep -qiE "chunks are larger than 500 kB|^\(!\)" /tmp/tyyoj-vite-check.log; then
-    cat /tmp/tyyoj-vite-check.log
-    echo "FAILED: Vite build emitted warnings or oversized chunks!"
-    exit 1
+if [ "${TYYOJ_COMPACT_LOG:-0}" = "1" ]; then
+    run_compact_step "Frontend tsc+eslint+vitest+vite" bash -c 'cd "$1" && npx tsc --noEmit && npm run lint && npm test && npm run build >/tmp/tyyoj-vite-check.log 2>&1 && ! grep -qiE "chunks are larger than 500 kB|^\(!\)" /tmp/tyyoj-vite-check.log || { cat /tmp/tyyoj-vite-check.log; exit 1; }' _ "$PROJECT_DIR/tyyoj-frontend"
+else
+    echo "Checking Frontend TypeScript, ESLint (--max-warnings=0), unit tests & Vite build..."
+    (cd "$PROJECT_DIR/tyyoj-frontend" && npx tsc --noEmit && npm run lint && npm test && npm run build >/tmp/tyyoj-vite-check.log 2>&1)
+    if grep -qiE "chunks are larger than 500 kB|^\(!\)" /tmp/tyyoj-vite-check.log; then
+        cat /tmp/tyyoj-vite-check.log
+        echo "FAILED: Vite build emitted warnings or oversized chunks!"
+        exit 1
+    fi
+    echo "Frontend zero-warning check passed."
 fi
-echo "Frontend zero-warning check passed."
 
+run_compact_step "tyyoj-realtime tests" bash -c 'cd "$1" && npm test' _ "$PROJECT_DIR/tyyoj-realtime"
 echo "Checking Node.js, Shell, Python, Nginx & Podman Compose syntax/warnings..."
 node --check "$PROJECT_DIR/tyyoj-realtime/src/server.js"
 node --check "$PROJECT_DIR/tyyoj-media/src/server.js"
 node --check "$SCRIPT_DIR/test_responsive_layout.mjs"
-(cd "$PROJECT_DIR/tyyoj-realtime" && npm test)
 for SH_FILE in "$SCRIPT_DIR"/*.sh; do
     bash -n "$SH_FILE"
 done
@@ -354,32 +255,30 @@ PYEOF
 echo "SUCCESS: Zero-Warning Quality Gate passed!"
 echo ""
 
+# 0b. Split SQLite AI Brain & 9-Repo .gitignore Hygiene
+run_compact_step "0b. AI Brain & 9-Repo Hygiene" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_ai_brain_and_hygiene.py"
+
 # 1. No CDN assets
-"$SCRIPT_DIR/test_no_cdn_assets.sh"
-echo ""
+run_compact_step "1. No CDN assets" "$SCRIPT_DIR/test_no_cdn_assets.sh"
 
 # 2. Route & Template Parity
-python3 "$SCRIPT_DIR/test_route_and_template_parity.py"
-echo ""
+run_compact_step "2. Route & Template Parity" python3 "$SCRIPT_DIR/test_route_and_template_parity.py"
 
 # 3. Contest Scoring & Elo
-python3 "$SCRIPT_DIR/test_contest_scoring_and_elo.py"
-echo ""
+run_compact_step "3. Contest Scoring & Elo" python3 "$SCRIPT_DIR/test_contest_scoring_and_elo.py"
 
 # 4. Sandbox Isolation
-"$SCRIPT_DIR/test_sandbox_isolation.sh"
-echo ""
+run_compact_step "4. Sandbox Isolation" "$SCRIPT_DIR/test_sandbox_isolation.sh"
 
 # Ensure release binaries used by isolated tests & migration suites match current source
-(cd "$PROJECT_DIR/tyyoj-judge" && cargo build --release --quiet)
-(cd "$PROJECT_DIR/tyyoj-backend" && cargo build --release --quiet)
+run_compact_step "Build release tyyoj-judge" bash -c 'cd "$1" && cargo build --release --quiet' _ "$PROJECT_DIR/tyyoj-judge"
+run_compact_step "Build release tyyoj-backend" bash -c 'cd "$1" && cargo build --release --quiet' _ "$PROJECT_DIR/tyyoj-backend"
 
-# Execute Suites 5-41 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
+# Execute Suites 5-42 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
 "$SCRIPT_DIR/run_isolated_tests.sh" "$0" --isolated-suites
 
 # 43. Consolidated SQLx Schema & Re-Baseline Migrations
-"$SCRIPT_DIR/test_db_consolidated_migrations.sh"
-echo ""
+run_compact_step "43. Consolidated SQLx Migrations" "$SCRIPT_DIR/test_db_consolidated_migrations.sh"
 
 echo "=========================================================="
 echo "  ALL 43 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "

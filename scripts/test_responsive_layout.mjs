@@ -695,6 +695,143 @@ async function main() {
       }).catch(() => {});
     }
 
+    // Verify Admin System Logs expanded row does not clip action buttons (1024x768 & 1280x800)
+    // and Admin Judges tab exposes container dropdown selector
+    let tempLogJudgeId = null;
+    try {
+      const mkJudge = await fetch(`${BASE_URL}/api/v2/admin/judges`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          name: `layout-overflow-${Date.now() % 100000}`,
+          description: 'Layout Audit Probe',
+          supported_languages: ['CPP14', 'PY3'],
+          auto_start_container: false,
+          auto_start: false,
+          container_name: `tyyoj-nonexistent-layout-probe-${'x'.repeat(24)}`,
+        }),
+      });
+      if (mkJudge.ok) {
+        const mkData = await mkJudge.json();
+        tempLogJudgeId = mkData.id || mkData.judge?.id || null;
+        if (tempLogJudgeId) {
+          await fetch(`${BASE_URL}/api/v2/admin/judges/${tempLogJudgeId}/start`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${adminToken}` },
+          }).catch(() => {});
+        }
+      }
+
+      for (const vp of [
+        { width: 1024, height: 768 },
+        { width: 1280, height: 800 },
+      ]) {
+        await bidi.send('browsingContext.setViewport', {
+          context: ctx,
+          viewport: { width: vp.width, height: vp.height },
+          devicePixelRatio: 1,
+        });
+        await bidi.send('browsingContext.navigate', {
+          context: ctx,
+          url: `${BASE_URL}/admin?tab=logs`,
+          wait: 'complete',
+        });
+        await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 650))`);
+
+        const logsAudit = await bidi.evalJs(
+          ctx,
+          `new Promise((resolve, reject) => {
+            const rows = document.querySelectorAll('table tbody tr');
+            if (!rows.length) {
+              reject(new Error('Expected at least 1 log row in /admin?tab=logs'));
+              return;
+            }
+            rows[0].click();
+            setTimeout(() => {
+              const card = document.querySelector('.tyyoj-glass table')?.closest('.tyyoj-glass');
+              const detailCell = document.querySelector('table tbody tr td[colspan="8"]');
+              if (!card || !detailCell) {
+                reject(new Error('Expanded log detail cell not rendered'));
+                return;
+              }
+              const cardRect = card.getBoundingClientRect();
+              const buttons = Array.from(detailCell.querySelectorAll('button')).map((b) => {
+                const r = b.getBoundingClientRect();
+                return {
+                  text: (b.textContent || '').trim(),
+                  left: Math.round(r.left),
+                  right: Math.round(r.right),
+                  width: Math.round(r.width),
+                  height: Math.round(r.height),
+                  clippedRight: r.right > cardRect.right + 1.5,
+                  clippedLeft: r.left < cardRect.left - 1.5,
+                };
+              });
+              const pres = Array.from(detailCell.querySelectorAll('pre')).map((p) => {
+                const r = p.getBoundingClientRect();
+                return {
+                  right: Math.round(r.right),
+                  clippedRight: r.right > cardRect.right + 1.5,
+                };
+              });
+              resolve({
+                cardLeft: Math.round(cardRect.left),
+                cardRight: Math.round(cardRect.right),
+                buttons,
+                pres,
+                docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+              });
+            }, 120);
+          })`
+        );
+
+        assert.equal(logsAudit.docOverflow, false, `Horizontal document overflow on /admin?tab=logs at ${vp.width}px`);
+        assert.ok(logsAudit.buttons.length >= 3, `Expected expanded log action buttons, got ${logsAudit.buttons.length}`);
+        for (const btn of logsAudit.buttons) {
+          assert.equal(
+            btn.clippedRight,
+            false,
+            `Button '${btn.text}' clipped right (${btn.right} > ${logsAudit.cardRight}) at ${vp.width}x${vp.height}`
+          );
+          assert.equal(
+            btn.clippedLeft,
+            false,
+            `Button '${btn.text}' clipped left (${btn.left} < ${logsAudit.cardLeft}) at ${vp.width}x${vp.height}`
+          );
+        }
+        for (const pre of logsAudit.pres) {
+          assert.equal(
+            pre.clippedRight,
+            false,
+            `Code/JSON <pre> overflowed right (${pre.right} > ${logsAudit.cardRight}) at ${vp.width}x${vp.height}`
+          );
+        }
+      }
+
+      await bidi.send('browsingContext.navigate', {
+        context: ctx,
+        url: `${BASE_URL}/admin?tab=judges`,
+        wait: 'complete',
+      });
+      await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 500))`);
+      const judgePickerOk = await bidi.evalJs(
+        ctx,
+        `Boolean(document.querySelector('select[id^="judge-container-select-"]'))`
+      );
+      assert.equal(judgePickerOk, true, 'Expected container picker <select> inside /admin?tab=judges');
+      console.log('  [PASS] Admin Logs expanded detail non-overflow (1024px & 1280px) & Judge Container Picker verified in Chromium.');
+    } finally {
+      if (tempLogJudgeId) {
+        await fetch(`${BASE_URL}/api/v2/admin/judges/${tempLogJudgeId}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }).catch(() => {});
+      }
+    }
+
     assert.equal(
       bidi.consoleErrors.length,
       0,

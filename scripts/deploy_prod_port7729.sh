@@ -5,6 +5,37 @@
 #              and production-only seeding, and starts the hardened stack on Port 7729.
 set -euo pipefail
 
+TYYOJ_COMPACT_LOG="${TYYOJ_COMPACT_LOG:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --quiet-log|--compact) TYYOJ_COMPACT_LOG=1 ;;
+  esac
+done
+export TYYOJ_COMPACT_LOG
+
+_run_quietable() {
+  local label="$1"
+  shift
+  if [[ "${TYYOJ_COMPACT_LOG:-0}" = "1" ]]; then
+    local tmp_log rc=0
+    tmp_log="$(mktemp "${TMPDIR:-/tmp}/tyyoj_prod_XXXXXX.log")"
+    "$@" >"$tmp_log" 2>&1 || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      local lines
+      lines="$(wc -l < "$tmp_log")"
+      rm -f "$tmp_log"
+      echo "[ok] ${label} (${lines} lines)"
+    else
+      echo "[FAIL] ${label} (rc=${rc})" >&2
+      tail -n 60 "$tmp_log" >&2
+      rm -f "$tmp_log"
+      return "$rc"
+    fi
+  else
+    "$@"
+  fi
+}
+
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_INFRA_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 if [[ -n "${TYYOJ_ROOT:-}" ]]; then
@@ -19,7 +50,7 @@ PROJECT_DIR="$TYYOJ_ROOT"
 FRONTEND_DIR="$PROJECT_DIR/tyyoj-frontend"
 ENV_FILE="$INFRA_DIR/.env.production"
 
-echo "=== TYYOJ PRODUCTION DEPLOYMENT (PORT 7729, PODMAN-FIRST) ==="
+echo "=== TYYOJ PRODUCTION DEPLOYMENT (PORT 7729, PODMAN-FIRST, compact=${TYYOJ_COMPACT_LOG}) ==="
 
 # ── 1. Guard: require & export .env.production ──────────────────────────────
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -102,13 +133,14 @@ command -v curl           >/dev/null || { echo "ERROR: curl is required for heal
 
 # ── 4. Build frontend SPA bundle ────────────────────────────────────────────
 echo "Building frontend SPA bundle (tyyoj-frontend/dist)..."
-(
+_build_frontend_dist() {
   cd "$FRONTEND_DIR"
   if [[ ! -d node_modules ]]; then
     npm ci
   fi
   npm run build
-)
+}
+_run_quietable "Build tyyoj-frontend/dist" _build_frontend_dist
 echo "[ok] Frontend dist/ bundle ready"
 
 # ── 5. Podman socket, production network & named volumes (idempotent) ───────
@@ -142,8 +174,8 @@ done
 # ── 6. Build images & start postgres + redis ────────────────────────────────
 cd "$PODMAN_DIR"
 echo "Building production container images..."
-podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml build
-podman build -f "$PODMAN_DIR/Containerfile.judge" -t localhost/tyyoj-judge:latest "$PROJECT_DIR"
+_run_quietable "podman-compose prod build" podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml build
+_run_quietable "podman build localhost/tyyoj-judge:latest" podman build -f "$PODMAN_DIR/Containerfile.judge" -t localhost/tyyoj-judge:latest "$PROJECT_DIR"
 for ALT_IMG in $(podman images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '(^|/|_)tyyoj-judge:latest$' || true); do
   if [[ "$ALT_IMG" != "localhost/tyyoj-judge:latest" ]]; then
     podman tag "$ALT_IMG" localhost/tyyoj-judge:latest >/dev/null 2>&1 || true
@@ -152,7 +184,7 @@ done
 podman image exists localhost/tyyoj-judge:latest || { echo "ERROR: localhost/tyyoj-judge:latest missing after build"; exit 1; }
 echo "[ok] Verified localhost/tyyoj-judge:latest in active Podman store"
 
-podman build -f "$PODMAN_DIR/Containerfile.ide-runner" -t localhost/tyyoj-ide-runner:latest "$PROJECT_DIR"
+_run_quietable "podman build localhost/tyyoj-ide-runner:latest" podman build -f "$PODMAN_DIR/Containerfile.ide-runner" -t localhost/tyyoj-ide-runner:latest "$PROJECT_DIR"
 for ALT_IMG in $(podman images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '(^|/|_)tyyoj-ide-runner:latest$' || true); do
   if [[ "$ALT_IMG" != "localhost/tyyoj-ide-runner:latest" ]]; then
     podman tag "$ALT_IMG" localhost/tyyoj-ide-runner:latest >/dev/null 2>&1 || true
@@ -183,7 +215,7 @@ done
 
 # ── 7. Run migrations & production-only initial owner/language seed ─────────
 echo "Running PostgreSQL migrations..."
-podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-deps tyyoj-backend /app/tyyoj-backend --migrate-only
+_run_quietable "SQLx production migrations" podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-deps tyyoj-backend /app/tyyoj-backend --migrate-only
 echo "[ok] Migrations complete"
 
 # Strictly one-time .env owner bootstrap check: required ONLY on a brand-new uninitialized DB
@@ -202,7 +234,7 @@ else
 fi
 
 echo "Seeding production owner account & baseline languages (one-time owner bootstrap)..."
-podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-deps tyyoj-backend /app/tyyoj-backend --seed-only
+_run_quietable "Production baseline seed" podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-deps tyyoj-backend /app/tyyoj-backend --seed-only
 echo "[ok] Production seed complete"
 
 # ── 8. Start full production stack ──────────────────────────────────────────

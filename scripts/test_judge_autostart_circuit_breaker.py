@@ -190,6 +190,7 @@ def main() -> None:
         target_jid = online_judge["id"]
         rbac_probes = [
             ("GET", "/admin/judges", None),
+            ("GET", "/admin/judges/containers", None),
             ("PUT", f"/admin/judges/{target_jid}/auto-start", {"auto_start": False}),
             ("POST", f"/admin/judges/{target_jid}/start", None),
             ("DELETE", f"/admin/judges/{target_jid}", None),
@@ -198,7 +199,18 @@ def main() -> None:
             http_json(path, method=method, data=body, token=None, expected_status=401)
             http_json(path, method=method, data=body, token=regular_tok, expected_status=403)
             http_json(path, method=method, data=body, token=staff_tok, expected_status=403)
-        print_pass("Test 1: Strict owner/super_admin RBAC (401/403) & zero leaks on /status and /judges verified")
+
+        _, ctrs_resp = http_json("/admin/judges/containers", token=admin_tok, expected_status=200)
+        if not isinstance(ctrs_resp.get("data"), list) or "reachable" not in ctrs_resp:
+            print_fail(f"Unexpected /admin/judges/containers payload: {ctrs_resp}")
+        for entry in ctrs_resp["data"]:
+            for k in ("name", "state", "status", "image"):
+                if k not in entry:
+                    print_fail(f"Container entry missing '{k}': {entry}")
+            low_name = str(entry["name"]).lower()
+            if any(bad in low_name for bad in ("postgres", "redis", "nginx", "cloudflared", "backend")):
+                print_fail(f"Non-judge container leaked into /admin/judges/containers: {entry}")
+        print_pass("Test 1: Strict owner/super_admin RBAC (401/403), container inventory & zero public leaks verified")
 
         # ------------------------------------------------------------------
         # Test 2: Container name validation, auto_start toggle & online delete lock
@@ -337,6 +349,7 @@ def main() -> None:
             or man_resp.get("subsystem") != "judge"
             or not man_resp.get("detail")
             or not man_resp.get("diagnostics")
+            or "available_judge_containers" not in (man_resp.get("diagnostics", {}).get("extra") or {})
         ):
             print_fail(f"Test 4: Manual start failure ({st_man}) missing error_id/diagnostics: {man_resp}")
 
@@ -442,6 +455,10 @@ def main() -> None:
             "judge_view_error_details",
             "judge_autostart_toggle",
             "judge_start_now",
+            "judge_container_picker_label",
+            "judge_container_auto",
+            "judge-container-select-",
+            "100cqi",
         ):
             if marker not in dist_js:
                 print_fail(f"Test 6: Expected UI symbol '{marker}' missing in frontend production bundle")

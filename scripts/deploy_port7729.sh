@@ -3,7 +3,38 @@
 # Description: Starts the live TYYOJ stack (PostgreSQL, Redis, backend, realtime, media, judge, Nginx :7729).
 set -e
 
-echo "=== TYYOJ DEPLOY PORT 7729 ==="
+TYYOJ_COMPACT_LOG="${TYYOJ_COMPACT_LOG:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        --quiet-log|--compact) TYYOJ_COMPACT_LOG=1 ;;
+    esac
+done
+export TYYOJ_COMPACT_LOG
+
+_run_quietable() {
+    local label="$1"
+    shift
+    if [[ "${TYYOJ_COMPACT_LOG:-0}" = "1" ]]; then
+        local tmp_log rc=0
+        tmp_log="$(mktemp "${TMPDIR:-/tmp}/tyyoj_deploy_XXXXXX.log")"
+        "$@" >"$tmp_log" 2>&1 || rc=$?
+        if [[ "$rc" -eq 0 ]]; then
+            local lines
+            lines="$(wc -l < "$tmp_log")"
+            rm -f "$tmp_log"
+            echo "[ok] ${label} (${lines} lines)"
+        else
+            echo "[FAIL] ${label} (rc=${rc})" >&2
+            tail -n 60 "$tmp_log" >&2
+            rm -f "$tmp_log"
+            return "$rc"
+        fi
+    else
+        "$@"
+    fi
+}
+
+echo "=== TYYOJ DEPLOY PORT 7729 (compact=${TYYOJ_COMPACT_LOG}) ==="
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_INFRA_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 if [[ -n "${TYYOJ_ROOT:-}" ]]; then
@@ -92,7 +123,7 @@ then
     NEED_JUDGE_BUILD=1
 fi
 if [ "$NEED_JUDGE_BUILD" = "1" ]; then
-    podman build -f "$INFRA_DIR/podman/Containerfile.judge" -t localhost/tyyoj-judge:latest "$PROJECT_DIR"
+    _run_quietable "Build localhost/tyyoj-judge:latest" podman build -f "$INFRA_DIR/podman/Containerfile.judge" -t localhost/tyyoj-judge:latest "$PROJECT_DIR"
 else
     echo "localhost/tyyoj-judge:latest is already up to date with tyyoj-shared & tyyoj-judge sources."
 fi

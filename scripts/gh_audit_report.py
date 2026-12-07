@@ -636,8 +636,10 @@ def main() -> int:
         help="Optional Markdown file path to write the full report (defaults to <workspace>/GITHUB_AUDIT_REPORT.md)",
     )
     parser.add_argument("--json", action="store_true", help="Print structured JSON summary instead of Markdown")
+    parser.add_argument("--quiet-log", action="store_true", help="Print compact per-repo summary instead of full Markdown (also controlled via TYYOJ_COMPACT_LOG=1)")
     parser.add_argument("--limit", type=int, default=200, help="Max workflow runs per repo via REST pagination")
     args = parser.parse_args()
+    quiet_log = bool(args.quiet_log or os.environ.get("TYYOJ_COMPACT_LOG") == "1")
 
     rc, _, auth_err = run_cmd(["gh", "auth", "status"])
     if rc != 0:
@@ -678,8 +680,17 @@ def main() -> int:
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(md)
 
-    print(md)
-    print(f"\n[ok] Full audit report saved to: {out_path}", file=sys.stderr)
+    if quiet_log:
+        print(f"=== TYYOJ GITHUB AUDIT SUMMARY (owner={args.owner}, repos={len(ordered_audits)}) ===")
+        for a in ordered_audits:
+            print(
+                f"  - {a.name}: commits={a.commit_count} runs={a.total_runs} "
+                f"(ok={a.success_runs}, fail={a.failure_runs}) active_err={len(a.errors)} warn={len(a.warnings)}"
+            )
+        print(f"[ok] Full audit report saved to: {out_path}")
+    else:
+        print(md)
+        print(f"\n[ok] Full audit report saved to: {out_path}", file=sys.stderr)
     return 0
 
 
