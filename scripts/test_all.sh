@@ -225,12 +225,17 @@ run_isolated_suites() {
     flush_rate_limits
     python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_custom_checker_unrated_last_code_and_sub_hash.py"
     echo ""
+
+    # 41. Pretest Judging, Virtual Full Exception, Auto/Manual System Testing & Pretest Point Normalization
+    flush_rate_limits
+    python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_pretest_and_system_test.py"
+    echo ""
 }
 
 if [ "${1:-}" = "--isolated-suites" ]; then
     run_isolated_suites
     echo "=========================================================="
-    echo "  ALL 36 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
+    echo "  ALL 37 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
     echo "=========================================================="
     exit 0
 fi
@@ -360,13 +365,17 @@ echo ""
 "$SCRIPT_DIR/test_sandbox_isolation.sh"
 echo ""
 
-# Execute Suites 5-39 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
+# Ensure release binaries used by isolated tests & migration suites match current source
+(cd "$PROJECT_DIR/tyyoj-judge" && cargo build --release --quiet)
+(cd "$PROJECT_DIR/tyyoj-backend" && cargo build --release --quiet)
+
+# Execute Suites 5-41 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
 "$SCRIPT_DIR/run_isolated_tests.sh" "$0" --isolated-suites
 
-# 41. Consolidated SQLx Schema & Re-Baseline Migrations
+# 42. Consolidated SQLx Schema & Re-Baseline Migrations
 "$SCRIPT_DIR/test_db_consolidated_migrations.sh"
 echo ""
 
 echo "=========================================================="
-echo "  ALL 41 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "
+echo "  ALL 42 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "
 echo "=========================================================="

@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "13"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "14"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -194,6 +194,8 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 12 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=13 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 13 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=14 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 14 AND success = TRUE;")" "1"
     assert_eq "$label: profiles.rating default is 0" \
         "$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'rating';")" "0"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
@@ -220,17 +222,21 @@ verify_consolidated_schema_state() {
     done
     assert_eq "$label: misc_config base_url seeded" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM misc_config WHERE key = 'base_url';")" "1"
-    for col in anticheat_enabled anticheat_auto_ban anticheat_similarity_threshold anticheat_flag_threshold anticheat_ban_duration_minutes testcase_visibility; do
+    for col in anticheat_enabled anticheat_auto_ban anticheat_similarity_threshold anticheat_flag_threshold anticheat_ban_duration_minutes testcase_visibility enable_pretests auto_system_test system_test_pretest_passed_only count_pretest_points system_test_status system_test_started_at system_test_finished_at system_test_total system_test_completed; do
         assert_eq "$label: contests.${col} column exists" \
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contests' AND column_name = '${col}';")" "1"
     done
-    for col in total_cases passed_cases max_points case_points case_total compile_error judge_name rejudged_at; do
+    for col in total_cases passed_cases max_points case_points case_total compile_error judge_name rejudged_at grading_phase pretest_passed include_pretest_points is_virtual; do
         assert_eq "$label: submissions.${col} column exists" \
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submissions' AND column_name = '${col}';")" "1"
     done
-    for col in case_number batch_id max_points checker_feedback input_preview expected_preview output_preview; do
+    for col in case_number batch_id max_points checker_feedback input_preview expected_preview output_preview is_pretest; do
         assert_eq "$label: submission_testcases.${col} column exists" \
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submission_testcases' AND column_name = '${col}';")" "1"
+    done
+    for idx in idx_contests_auto_system_test idx_submissions_contest_sys_test; do
+        assert_eq "$label: ${idx} exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = '${idx}';")" "1"
     done
     for col in short_circuit testcase_visibility; do
         assert_eq "$label: problems.${col} column exists" \
@@ -424,6 +430,60 @@ assert_eq "Test D: rated 1600 problem preserved" \
     "$(psql_val "$FRESH_DB_URL" "SELECT difficulty_rating FROM problems WHERE code = 'mig013_rated';")" "1600"
 assert_eq "Test D: submission null public_id backfilled to 64-char SHA-256 hex" \
     "$(psql_val "$FRESH_DB_URL" "SELECT LENGTH(public_id) FROM submissions WHERE problem_id = (SELECT id FROM problems WHERE code = 'mig013_zero');")" "64"
+
+# ------------------------------------------------------------------------------
+# Test E: Migration 014 contest pretests, auto system test & virtual backfill
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test E] Migration 014 pretests, system-test cols & backfill..."
+psql "$FRESH_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM _sqlx_migrations WHERE version = 14;
+DROP INDEX IF EXISTS idx_contests_auto_system_test;
+DROP INDEX IF EXISTS idx_submissions_contest_sys_test;
+ALTER TABLE contests DROP CONSTRAINT IF EXISTS chk_contests_system_test_status;
+ALTER TABLE contests
+    DROP COLUMN IF EXISTS enable_pretests,
+    DROP COLUMN IF EXISTS auto_system_test,
+    DROP COLUMN IF EXISTS system_test_pretest_passed_only,
+    DROP COLUMN IF EXISTS count_pretest_points,
+    DROP COLUMN IF EXISTS system_test_status,
+    DROP COLUMN IF EXISTS system_test_started_at,
+    DROP COLUMN IF EXISTS system_test_finished_at,
+    DROP COLUMN IF EXISTS system_test_total,
+    DROP COLUMN IF EXISTS system_test_completed;
+ALTER TABLE submissions DROP CONSTRAINT IF EXISTS chk_submissions_grading_phase;
+ALTER TABLE submissions
+    DROP COLUMN IF EXISTS grading_phase,
+    DROP COLUMN IF EXISTS pretest_passed,
+    DROP COLUMN IF EXISTS include_pretest_points,
+    DROP COLUMN IF EXISTS is_virtual;
+ALTER TABLE submission_testcases DROP COLUMN IF EXISTS is_pretest;
+
+INSERT INTO contests (key, name, start_time, end_time, format, run_pretests_only)
+VALUES ('mig014_pt', 'Migration Pretest Contest', NOW() - INTERVAL '2 hours', NOW() + INTERVAL '1 hour', 'OI', TRUE);
+INSERT INTO contest_registrations (contest_id, user_id, is_virtual) VALUES
+    ((SELECT id FROM contests WHERE key = 'mig014_pt'), (SELECT id FROM users WHERE username = 'mig_unrated'), FALSE),
+    ((SELECT id FROM contests WHERE key = 'mig014_pt'), (SELECT id FROM users WHERE username = 'mig_rated_1500'), TRUE);
+INSERT INTO submissions (problem_id, user_id, contest_id, language, source_code, verdict) VALUES
+    ((SELECT id FROM problems WHERE code = 'mig013_zero'), (SELECT id FROM users WHERE username = 'mig_unrated'), (SELECT id FROM contests WHERE key = 'mig014_pt'), 'CPP14', 'int main(){}', 'AC'),
+    ((SELECT id FROM problems WHERE code = 'mig013_zero'), (SELECT id FROM users WHERE username = 'mig_rated_1500'), (SELECT id FROM contests WHERE key = 'mig014_pt'), 'CPP14', 'int main(){}', 'AC');
+SQL
+
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$FRESH_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+assert_eq "Test E: contests.enable_pretests backfilled TRUE from legacy run_pretests_only" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT enable_pretests FROM contests WHERE key = 'mig014_pt';")" "t"
+assert_eq "Test E: contests.system_test_status defaulted to idle" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT system_test_status FROM contests WHERE key = 'mig014_pt';")" "idle"
+assert_eq "Test E: official contest submission kept is_virtual=false" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT s.is_virtual FROM submissions s JOIN users u ON u.id = s.user_id WHERE s.contest_id = (SELECT id FROM contests WHERE key = 'mig014_pt') AND u.username = 'mig_unrated' ORDER BY s.id DESC LIMIT 1;")" "f"
+assert_eq "Test E: virtual contest submission backfilled is_virtual=true" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT s.is_virtual FROM submissions s JOIN users u ON u.id = s.user_id WHERE s.contest_id = (SELECT id FROM contests WHERE key = 'mig014_pt') AND u.username = 'mig_rated_1500' ORDER BY s.id DESC LIMIT 1;")" "t"
+assert_eq "Test E: submission_testcases.is_pretest restored" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submission_testcases' AND column_name = 'is_pretest';")" "1"
 
 echo ""
 echo "ALL CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS PASSED!"
