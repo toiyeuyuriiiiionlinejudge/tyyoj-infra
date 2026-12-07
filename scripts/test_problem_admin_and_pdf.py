@@ -22,6 +22,7 @@ Verification suite #16 for Toi Yêu Yuri Online Judge (TYYOJ):
 import glob
 import os
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 from test_common import (
     BASE_URL,
@@ -36,6 +37,7 @@ from test_common import (
 TEST_CODE = "WPADMIN_PDF_TEST"
 DEFAULT_RATING_CODE = "WPADMIN_RATING_DEFAULT"
 LEGACY_RATING_CODE = "WPADMIN_RATING_LEGACY"
+TZ_VIS_CODE = "WPADMIN_TZ_VIS_TEST"
 
 
 def http_json(path, method="GET", data=None, token=None, expected_status=200):
@@ -48,6 +50,24 @@ def http_json(path, method="GET", data=None, token=None, expected_status=200):
         expected_status=expected_status,
         include_status_code=True,
     )
+
+
+def assert_problem_listed(endpoint: str, code: str, expected_present: bool, token: str | None = None) -> None:
+    """Assert whether `code` appears anywhere across `/problems` pages."""
+    sep = "&" if "?" in endpoint else "?"
+    page = 1
+    found = False
+    while page <= 10:
+        resp = http_json(f"{endpoint}{sep}page={page}&limit=100", token=token, expected_status=200)
+        for item in resp.get("data", []):
+            if item.get("code") == code:
+                found = True
+                break
+        if found or not resp.get("has_next"):
+            break
+        page += 1
+    if found != expected_present:
+        print_fail(f"Expected {code} in {endpoint} present={expected_present}, got {found}")
 
 
 def find_problem_in_listing(endpoint: str, code: str, token: str | None = None) -> dict:
@@ -437,6 +457,114 @@ def main():
         else:
             print_pass(f"Organization-private flag verified cleanly on org_id={org_id}")
 
+    # 8b. Timezone-Safe Publishing & Unified Public Visibility Regression Tests
+    # Cleanup any stale instance first
+    http_json(f"/admin/problems/{TZ_VIS_CODE}", method="DELETE", token=admin_token, expected_status=None)
+
+    # Case 1: Minimal draft (is_public=false) -> regular user 403 & hidden from /problems
+    http_json(
+        "/admin/problems",
+        method="POST",
+        data={
+            "code": TZ_VIS_CODE,
+            "name": "Timezone & Public Visibility Regression",
+            "is_public": False,
+        },
+        token=admin_token,
+        expected_status=201,
+    )
+    http_json(f"/problem/{TZ_VIS_CODE}", token=contestant_token, expected_status=403)
+    assert_problem_listed("/problems", TZ_VIS_CODE, False, token=contestant_token)
+
+    # Naive timestamp without timezone offset must be rejected (never silently treated as UTC future)
+    http_json(
+        f"/admin/problems/{TZ_VIS_CODE}",
+        method="PUT",
+        data={"is_public": True, "publish_date": "2026-12-07T21:53:00"},
+        token=admin_token,
+        expected_status=400,
+    )
+
+    # Case 2: Local UTC+7 offset timestamp representing "1 minute ago" -> immediate 200 & listed
+    tz_vn = timezone(timedelta(hours=7))
+    one_min_ago_vn = (datetime.now(tz_vn) - timedelta(minutes=1)).isoformat(timespec="seconds")
+    upd_pub = http_json(
+        f"/admin/problems/{TZ_VIS_CODE}",
+        method="PUT",
+        data={"is_public": True, "publish_date": one_min_ago_vn},
+        token=admin_token,
+        expected_status=200,
+    )
+    if upd_pub.get("visibility_status") != "public" or upd_pub.get("effective_public") is not True:
+        print_fail(f"Expected public visibility metadata after UTC+7 past publish_date: {upd_pub}")
+
+    adm_pub_dto = http_json(f"/admin/problems/{TZ_VIS_CODE}", token=admin_token, expected_status=200).get("data", {})
+    if adm_pub_dto.get("visibility_status") != "public" or adm_pub_dto.get("effective_public") is not True:
+        print_fail(f"Admin DTO missing visibility_status='public': {adm_pub_dto}")
+
+    http_json(f"/problem/{TZ_VIS_CODE}", token=contestant_token, expected_status=200)
+    http_json(f"/problem/{TZ_VIS_CODE}", token=None, expected_status=200)
+    assert_problem_listed("/problems", TZ_VIS_CODE, True, token=contestant_token)
+    assert_problem_listed("/problems", TZ_VIS_CODE, True, token=None)
+
+    # Case 3: Genuine future timestamp (NOW + 2 hours) -> contestant 403 on view & submit; admin sees 'scheduled'
+    two_hours_later_vn = (datetime.now(tz_vn) + timedelta(hours=2)).isoformat(timespec="seconds")
+    upd_sched = http_json(
+        f"/admin/problems/{TZ_VIS_CODE}",
+        method="PUT",
+        data={"is_public": True, "publish_date": two_hours_later_vn},
+        token=admin_token,
+        expected_status=200,
+    )
+    if upd_sched.get("visibility_status") != "scheduled" or upd_sched.get("effective_public") is not False:
+        print_fail(f"Expected scheduled metadata for +2h publish_date: {upd_sched}")
+    http_json(f"/problem/{TZ_VIS_CODE}", token=contestant_token, expected_status=403)
+    http_json(
+        "/submission/submit",
+        method="POST",
+        data={"problem_code": TZ_VIS_CODE, "language": "CPP14", "source_code": "int main(){return 0;}"},
+        token=contestant_token,
+        expected_status=403,
+    )
+    assert_problem_listed("/problems", TZ_VIS_CODE, False, token=contestant_token)
+    adm_sched_dto = http_json(f"/admin/problems/{TZ_VIS_CODE}", token=admin_token, expected_status=200).get("data", {})
+    if adm_sched_dto.get("visibility_status") != "scheduled" or adm_sched_dto.get("effective_public") is not False:
+        print_fail(f"Expected admin DTO scheduled status, got {adm_sched_dto}")
+
+    # Case 4a: Clearing publish_date to null while is_public=true resets publish_date=NOW() -> immediate 200
+    upd_null = http_json(
+        f"/admin/problems/{TZ_VIS_CODE}",
+        method="PUT",
+        data={"is_public": True, "publish_date": None},
+        token=admin_token,
+        expected_status=200,
+    )
+    if upd_null.get("visibility_status") != "public" or upd_null.get("effective_public") is not True:
+        print_fail(f"Clearing publish_date=null must publish immediately: {upd_null}")
+    http_json(f"/problem/{TZ_VIS_CODE}", token=contestant_token, expected_status=200)
+    assert_problem_listed("/problems", TZ_VIS_CODE, True, token=contestant_token)
+
+    # Case 4b: Draft with future date transitioning false -> true with publish_date omitted -> resets to NOW()
+    http_json(
+        f"/admin/problems/{TZ_VIS_CODE}",
+        method="PUT",
+        data={"is_public": False, "publish_date": two_hours_later_vn},
+        token=admin_token,
+        expected_status=200,
+    )
+    upd_trans = http_json(
+        f"/admin/problems/{TZ_VIS_CODE}",
+        method="PUT",
+        data={"is_public": True},
+        token=admin_token,
+        expected_status=200,
+    )
+    if upd_trans.get("visibility_status") != "public" or upd_trans.get("effective_public") is not True:
+        print_fail(f"Transitioning is_public false->true with omitted publish_date must publish immediately: {upd_trans}")
+    http_json(f"/problem/{TZ_VIS_CODE}", token=contestant_token, expected_status=200)
+    assert_problem_listed("/problems", TZ_VIS_CODE, True, token=None)
+    print_pass("Timezone (+07:00, naive reject, +2h scheduled, publish_date=null, false->true reset) & unified visibility verified")
+
     # 9. Verify frontend TSX & built dist bundle (PDF iframe + numeric rating symbols + zero StarDifficulty)
     detail_tsx_path = os.path.join(ROOT_DIR, "tyyoj-frontend/src/views/ProblemDetailView.tsx")
     with open(detail_tsx_path, "r", encoding="utf-8") as f:
@@ -447,6 +575,12 @@ def main():
         print_fail(f"Expected <iframe> before problem.description in ProblemDetailView.tsx (iframe={iframe_idx}, desc={desc_idx})")
     if "StarDifficulty" in tsx:
         print_fail("Legacy StarDifficulty reference still present in ProblemDetailView.tsx")
+
+    editor_tsx_path = os.path.join(ROOT_DIR, "tyyoj-frontend/src/components/WpAdminProblemEditor.tsx")
+    with open(editor_tsx_path, "r", encoding="utf-8") as f:
+        editor_tsx = f.read()
+    if ":00Z`" in editor_tsx:
+        print_fail("WpAdminProblemEditor.tsx still concatenates naive ':00Z' onto local date/time inputs!")
 
     js_bundles = glob.glob(os.path.join(ROOT_DIR, "tyyoj-frontend/dist/assets/*.js"))
     if not js_bundles:
@@ -472,10 +606,13 @@ def main():
         print_fail(f"Built frontend bundle missing numeric rating symbols: {missing_markers}")
     if "StarDifficulty" in bundle_text:
         print_fail("Built frontend bundle still contains legacy StarDifficulty symbol")
+    for vis_marker in ("vis_live_public", "vis_live_scheduled", "publish_now_action"):
+        if vis_marker not in bundle_text:
+            print_fail(f"Built frontend bundle missing problem publish visibility marker: {vis_marker}")
     print_pass("Frontend ProblemDetailView & production bundle verified (<iframe>, numeric rating symbols, zero StarDifficulty)")
 
     # 10. Cleanup temporary test problems
-    for code in (TEST_CODE, DEFAULT_RATING_CODE, LEGACY_RATING_CODE):
+    for code in (TEST_CODE, DEFAULT_RATING_CODE, LEGACY_RATING_CODE, TZ_VIS_CODE):
         http_json(f"/admin/problem/{code}", method="DELETE", token=admin_token, expected_status=200)
     print_pass(f"Cleaned up temporary problems ({TEST_CODE}, {DEFAULT_RATING_CODE}, {LEGACY_RATING_CODE})")
     print("\nALL WPADMIN PROBLEM, NUMERIC RATING & PDF STATEMENT CHECKS PASSED!")
