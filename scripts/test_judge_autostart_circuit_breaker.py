@@ -5,8 +5,9 @@ Covers:
 1. Strict RBAC (401 guests, 403 regular users & non-privileged staff) + zero public leaks.
 2. Container name validation (400 on traversal/injection), auto_start toggle, 409 online delete lock.
 3. Live background watchdog auto-disable circuit breaker + persisted system_error_logs entry.
-4. Manual POST /api/v2/admin/judges/:id/start pipeline + re-enable clearing auto_start_disabled_by_crash.
+4. Manual POST /api/v2/admin/judges/:id/start pipeline + re-enable clearing active crash fields.
 5. Local crashing Podman container diagnostics + secret redaction (when local image is available).
+5b. TCP bridge handshake reconnect clearing active crash state while preserving system_error_logs.
 6. Stale offline judge cleanup & compiled frontend UI symbol verification.
 """
 
@@ -16,18 +17,45 @@ import os
 import random
 import re
 import shutil
+import socket
 import string
+import struct
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 BASE_URL = os.environ.get("TYYOJ_BASE_URL", "http://127.0.0.1:17729").rstrip("/")
 API_BASE = f"{BASE_URL}/api/v2"
+BRIDGE_HOST = os.environ.get("TYYOJ_BRIDGE_HOST", "127.0.0.1")
+BRIDGE_PORT = int(os.environ.get("TYYOJ_BRIDGE_PORT", "19999"))
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+
+
+def encode_bridge_packet(payload: dict) -> bytes:
+    compressed = zlib.compress(json.dumps(payload).encode("utf-8"))
+    return struct.pack("!I", len(compressed)) + compressed
+
+
+def recv_bridge_packet(sock: socket.socket) -> dict:
+    hdr = b""
+    while len(hdr) < 4:
+        chunk = sock.recv(4 - len(hdr))
+        if not chunk:
+            raise EOFError("Bridge socket closed while reading length header")
+        hdr += chunk
+    (length,) = struct.unpack("!I", hdr)
+    body = b""
+    while len(body) < length:
+        chunk = sock.recv(length - len(body))
+        if not chunk:
+            raise EOFError("Bridge socket closed while reading packet payload")
+        body += chunk
+    return json.loads(zlib.decompress(body).decode("utf-8"))
 
 
 def rand_suf(n: int = 6) -> str:
@@ -241,6 +269,9 @@ def main() -> None:
         created_judge_id = created.get("id") or created.get("judge", {}).get("id")
         if not created_judge_id:
             print_fail(f"Failed retrieving created test judge ID: {created}")
+        created_auth_key = str(created.get("auth_key") or "")
+        if not created_auth_key:
+            print_fail(f"Failed retrieving created judge plaintext auth_key: {created}")
 
         # Reject invalid container names (path traversal, spaces, shell metachars, >128 chars)
         for bad_cname in ("../evil", "; rm -rf /", "bad name", "-badstart", "x" * 129, "a/../b"):
@@ -334,8 +365,23 @@ def main() -> None:
             token=admin_tok,
             expected_status=200,
         )
-        if re_enabled.get("judge", {}).get("auto_start") is not True or re_enabled.get("judge", {}).get("auto_start_disabled_by_crash") is not False:
-            print_fail(f"Test 4: Re-enabling auto_start must clear auto_start_disabled_by_crash: {re_enabled}")
+        re_judge = re_enabled.get("judge", {})
+        if (
+            re_judge.get("auto_start") is not True
+            or re_judge.get("auto_start_disabled_by_crash") is not False
+            or re_judge.get("last_crash_at") is not None
+            or re_judge.get("last_crash_reason") not in (None, "")
+            or re_judge.get("last_crash_error_id") not in (None, "")
+        ):
+            print_fail(f"Test 4: Re-enabling auto_start must clear all active crash fields: {re_enabled}")
+
+        _, preserved_auto_logs = http_json(
+            f"/admin/logs?q={urllib.parse.quote(err_id_auto)}&resolved=all",
+            token=admin_tok,
+            expected_status=200,
+        )
+        if not any(l.get("error_id") == err_id_auto for l in preserved_auto_logs.get("data", [])):
+            print_fail(f"Test 4: Historical error {err_id_auto} was deleted when re-enabling auto_start!")
 
         st_man, man_resp = http_json(
             f"/admin/judges/{created_judge_id}/start",
@@ -436,6 +482,87 @@ def main() -> None:
                 print_pass("Test 5: Local localhost/tyyoj-judge:latest absent; skipping exit-137 container subtest")
 
         # ------------------------------------------------------------------
+        # Test 5b: TCP Bridge Handshake reconnect clears crash alert but keeps audit log
+        # ------------------------------------------------------------------
+        _, pre_conn_list = http_json("/admin/judges", token=admin_tok, expected_status=200)
+        pre_conn = find_judge(pre_conn_list.get("data", []), created_judge_id)
+        if not pre_conn or pre_conn.get("online") is not False or not pre_conn.get("last_crash_error_id"):
+            print_fail(f"Test 5b: Expected offline crashed judge prior to TCP handshake: {pre_conn}")
+        preserved_crash_err = str(pre_conn["last_crash_error_id"])
+
+        with socket.create_connection((BRIDGE_HOST, BRIDGE_PORT), timeout=8.0) as sock:
+            sock.settimeout(8.0)
+            sock.sendall(
+                encode_bridge_packet(
+                    {
+                        "type": "handshake",
+                        "name": test_judge_name,
+                        "key": created_auth_key,
+                        "problems": [],
+                    }
+                )
+            )
+            ack = recv_bridge_packet(sock)
+            if str(ack.get("status", "")).upper() != "OK":
+                print_fail(f"Test 5b: Unexpected bridge handshake response: {ack}")
+
+            online_row = None
+            conn_deadline = time.time() + 8.0
+            while time.time() < conn_deadline:
+                _, cur_list = http_json("/admin/judges", token=admin_tok, expected_status=200)
+                cand = find_judge(cur_list.get("data", []), created_judge_id)
+                if cand and cand.get("online") is True:
+                    online_row = cand
+                    break
+                time.sleep(0.2)
+
+            if not online_row:
+                print_fail("Test 5b: Judge did not transition to online=true after TCP handshake")
+
+            if (
+                online_row.get("auto_start_disabled_by_crash") is not False
+                or online_row.get("last_crash_at") is not None
+                or online_row.get("last_crash_reason") not in (None, "")
+                or online_row.get("last_crash_error_id") not in (None, "")
+            ):
+                print_fail(f"Test 5b: Online judge still retains stale crash alert fields: {online_row}")
+
+            _, status_res = http_json("/status", token=admin_tok, expected_status=200)
+            status_row = find_judge(status_res.get("data", []), created_judge_id)
+            if (
+                not status_row
+                or status_row.get("online") is not True
+                or status_row.get("auto_start_disabled_by_crash") is not False
+                or status_row.get("last_crash_at") is not None
+                or status_row.get("last_crash_reason") not in (None, "")
+                or status_row.get("last_crash_error_id") not in (None, "")
+            ):
+                print_fail(f"Test 5b: /api/v2/status returned stale crash fields for online judge: {status_row}")
+
+            _, preserved_logs = http_json(
+                f"/admin/logs?q={urllib.parse.quote(preserved_crash_err)}&resolved=all",
+                token=admin_tok,
+                expected_status=200,
+            )
+            if not any(l.get("error_id") == preserved_crash_err for l in preserved_logs.get("data", [])):
+                print_fail(f"Test 5b: Historical crash record {preserved_crash_err} lost from system_error_logs!")
+
+        off_deadline = time.time() + 8.0
+        went_offline = False
+        while time.time() < off_deadline:
+            _, after_off = http_json("/admin/judges", token=admin_tok, expected_status=200)
+            cand_off = find_judge(after_off.get("data", []), created_judge_id)
+            if cand_off and cand_off.get("online") is False:
+                went_offline = True
+                if cand_off.get("auto_start_disabled_by_crash") is not False or cand_off.get("last_crash_error_id") not in (None, ""):
+                    print_fail(f"Test 5b: Crash fields reappeared after clean disconnect: {cand_off}")
+                break
+            time.sleep(0.2)
+        if not went_offline:
+            print_fail("Test 5b: Judge did not return to online=false after closing bridge socket")
+        print_pass(f"Test 5b: TCP handshake cleared active crash fields while preserving {preserved_crash_err} in logs")
+
+        # ------------------------------------------------------------------
         # Test 6: Offline judge cleanup & compiled Frontend bundle markers
         # ------------------------------------------------------------------
         http_json(
@@ -452,6 +579,7 @@ def main() -> None:
         for marker in (
             "auto_start_disabled_by_crash",
             "judge_crash_banner_title",
+            "judge_start_crash_manual_title",
             "judge_view_error_details",
             "judge_autostart_toggle",
             "judge_start_now",
