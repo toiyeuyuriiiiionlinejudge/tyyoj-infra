@@ -398,12 +398,20 @@ async function main() {
         if (!commBtn) { resolve({ ok: false, reason: 'Community dropdown button missing at 1024px' }); return; }
         commBtn.click();
         setTimeout(() => {
-          const links = Array.from(document.querySelectorAll('header nav [data-community-menu="true"] a')).map((a) => a.getAttribute('href'));
+          const menuEl = document.querySelector('[data-community-menu="true"]');
+          const links = Array.from(document.querySelectorAll('[data-community-menu="true"] a')).map((a) => a.getAttribute('href'));
           const overflow = document.documentElement.scrollWidth > window.innerWidth;
+          let hitOk = false;
+          if (menuEl) {
+            const mr = menuEl.getBoundingClientRect();
+            const hit = document.elementFromPoint(mr.left + mr.width / 2, mr.top + Math.min(24, mr.height / 2));
+            hitOk = Boolean(hit && menuEl.contains(hit));
+          }
           resolve({
-            ok: links.includes('/organizations') && links.includes('/blog') && links.includes('/about') && links.includes('/status') && !overflow,
+            ok: hitOk && links.includes('/organizations') && links.includes('/blog') && links.includes('/about') && links.includes('/status') && !overflow,
             links,
             overflow,
+            hitOk,
           });
         }, 80);
       })`
@@ -421,9 +429,17 @@ async function main() {
         if (!menuBtn) { resolve({ ok: false, reason: 'Mobile menu toggle missing at 390px' }); return; }
         menuBtn.click();
         setTimeout(() => {
-          const drawerLinks = Array.from(document.querySelectorAll('header > div:last-child a')).map((a) => a.getAttribute('href'));
+          const drawerEl = document.querySelector('[data-mobile-nav-drawer="true"]');
+          const drawerLinks = Array.from(document.querySelectorAll('[data-mobile-nav-drawer="true"] a')).map((a) => a.getAttribute('href'));
           const overflow = document.documentElement.scrollWidth > window.innerWidth;
-          resolve({ ok: drawerLinks.includes('/organizations') && drawerLinks.includes('/admin') && drawerLinks.includes('/settings') && !overflow, drawerLinks, overflow });
+          let hitOk = false;
+          if (drawerEl) {
+            const dr = drawerEl.getBoundingClientRect();
+            const hit = document.elementFromPoint(dr.left + dr.width / 2, dr.top + Math.min(32, dr.height / 2));
+            hitOk = Boolean(hit && drawerEl.contains(hit));
+          }
+          menuBtn.click();
+          resolve({ ok: hitOk && drawerLinks.includes('/organizations') && drawerLinks.includes('/admin') && drawerLinks.includes('/settings') && !overflow, drawerLinks, overflow, hitOk });
         }, 80);
       })`
     );
@@ -831,6 +847,276 @@ async function main() {
         }).catch(() => {});
       }
     }
+
+    // Comprehensive Dark & Light Mode Panel Occlusion & elementFromPoint Hit-Test Audit
+    for (const theme of ['dark', 'light']) {
+      for (const vp of [
+        { width: 1440, height: 900 },
+        { width: 1024, height: 768 },
+      ]) {
+        await bidi.send('browsingContext.setViewport', {
+          context: ctx,
+          viewport: { width: vp.width, height: vp.height },
+          devicePixelRatio: 1,
+        });
+        await bidi.evalJs(
+          ctx,
+          `(() => {
+            localStorage.setItem('tyyoj_theme', '${theme}');
+            localStorage.setItem('tyyoj-lang', 'vi');
+            document.documentElement.classList.toggle('dark', '${theme}' === 'dark');
+            return true;
+          })()`
+        );
+
+        // 1. Key routes primary panel hit-test (ensure TwilightBackdrop or invisible overlays never cover content)
+        for (const route of ['/', '/problems', '/contests', '/settings', '/status']) {
+          await bidi.send('browsingContext.navigate', {
+            context: ctx,
+            url: `${BASE_URL}${route}`,
+            wait: 'complete',
+          });
+          const hitCheck = await bidi.evalJs(
+            ctx,
+            `new Promise((resolve) => {
+              const deadline = Date.now() + 2500;
+              const check = () => {
+                document.documentElement.classList.toggle('dark', '${theme}' === 'dark');
+                const card = document.querySelector('main .tyyoj-glass, main section');
+                if (!card && Date.now() < deadline) {
+                  setTimeout(check, 60);
+                  return;
+                }
+                if (!card) {
+                  resolve({ ok: false, reason: 'missing main card' });
+                  return;
+                }
+                const r = card.getBoundingClientRect();
+                const cx = Math.min(window.innerWidth - 20, Math.max(20, r.left + Math.min(r.width * 0.5, 220)));
+                const cy = Math.min(window.innerHeight - 20, Math.max(70, r.top + Math.min(r.height * 0.5, 160)));
+                const hit = document.elementFromPoint(cx, cy);
+                const backdropHit = Boolean(hit && hit.closest('[aria-hidden="true"]'));
+                resolve({
+                  ok: r.width > 0 && r.height > 0 && Boolean(hit) && card.contains(hit) && !backdropHit,
+                  width: Math.round(r.width),
+                  height: Math.round(r.height),
+                  hitTag: hit ? hit.tagName + '.' + (hit.className || '') : null,
+                  backdropHit,
+                  overflow: document.documentElement.scrollWidth > window.innerWidth,
+                });
+              };
+              setTimeout(check, 150);
+            })`
+          );
+          assert.ok(
+            hitCheck.ok && !hitCheck.overflow,
+            `[${theme} ${vp.width}] Occlusion/overflow on ${route}: ${JSON.stringify(hitCheck)}`
+          );
+        }
+
+        // 2. /problems -> Create Problem Modal (Portaled z-[60], unoccluded center hit + Escape closes)
+        await bidi.send('browsingContext.navigate', {
+          context: ctx,
+          url: `${BASE_URL}/problems`,
+          wait: 'complete',
+        });
+        await bidi.evalJs(
+          ctx,
+          `(() => { document.documentElement.classList.toggle('dark', '${theme}' === 'dark'); return new Promise((r) => setTimeout(r, 380)); })()`
+        );
+        const modalCheck = await bidi.evalJs(
+          ctx,
+          `new Promise((resolve) => {
+            const btn = Array.from(document.querySelectorAll('main button')).find((b) =>
+              /Tạo bài tập|Create Problem/i.test((b.textContent || '').trim())
+            );
+            if (!btn) { resolve({ skipped: true }); return; }
+            btn.click();
+            setTimeout(() => {
+              const dlg = document.querySelector('[role="dialog"]');
+              const form = dlg ? dlg.querySelector('form') : null;
+              if (!dlg || !form) { resolve({ ok: false, reason: 'modal missing' }); return; }
+              const r = form.getBoundingClientRect();
+              const cx = r.left + r.width / 2;
+              const cy = r.top + Math.min(r.height / 2, 120);
+              const hit = document.elementFromPoint(cx, cy);
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              setTimeout(() => {
+                resolve({
+                  ok: r.width > 0 && r.height > 0 && Boolean(hit && form.contains(hit)),
+                  closed: !document.querySelector('[role="dialog"]'),
+                });
+              }, 80);
+            }, 100);
+          })`
+        );
+        if (!modalCheck.skipped) {
+          assert.ok(
+            modalCheck.ok && modalCheck.closed,
+            `[${theme} ${vp.width}] /problems Create modal occluded or failed Escape close: ${JSON.stringify(modalCheck)}`
+          );
+        }
+
+        // 3. /problem/aplusb -> "Code tại đây" full-viewport portaled workspace
+        await bidi.send('browsingContext.navigate', {
+          context: ctx,
+          url: `${BASE_URL}/problem/aplusb`,
+          wait: 'complete',
+        });
+        await bidi.evalJs(
+          ctx,
+          `(() => { document.documentElement.classList.toggle('dark', '${theme}' === 'dark'); return new Promise((r) => setTimeout(r, 420)); })()`
+        );
+        const splitCheck = await bidi.evalJs(
+          ctx,
+          `new Promise((resolve) => {
+            const codeBtn = Array.from(document.querySelectorAll('main button')).find((b) =>
+              /Code tại đây|Code Here/i.test((b.textContent || '').trim())
+            );
+            if (!codeBtn) { resolve({ ok: false, reason: 'Code here button missing' }); return; }
+            codeBtn.click();
+            setTimeout(() => {
+              const dlg = document.querySelector('[role="dialog"]');
+              const cm = dlg ? dlg.querySelector('.cm-editor') : null;
+              const h1 = dlg ? dlg.querySelector('h1') : null;
+              if (!dlg || !cm || !h1) { resolve({ ok: false, reason: 'split dialog elements missing' }); return; }
+              const cmR = cm.getBoundingClientRect();
+              const h1R = h1.getBoundingClientRect();
+              const hitCm = document.elementFromPoint(cmR.left + cmR.width / 2, cmR.top + Math.min(40, cmR.height / 2));
+              const hitH1 = document.elementFromPoint(h1R.left + Math.min(80, h1R.width / 2), h1R.top + h1R.height / 2);
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              setTimeout(() => {
+                resolve({
+                  ok: cmR.width > 120 && h1R.width > 80 && Boolean(hitCm && cm.contains(hitCm)) && Boolean(hitH1 && h1.contains(hitH1)),
+                  closed: !document.querySelector('[role="dialog"]'),
+                });
+              }, 80);
+            }, 150);
+          })`
+        );
+        assert.ok(
+          splitCheck.ok && splitCheck.closed,
+          `[${theme} ${vp.width}] "Code tại đây" portaled split-pane check failed: ${JSON.stringify(splitCheck)}`
+        );
+
+        // 4. /liveide -> Templates popover, Settings popover, and Kho Cloud drawer hit-tests
+        await bidi.send('browsingContext.navigate', {
+          context: ctx,
+          url: `${BASE_URL}/liveide`,
+          wait: 'complete',
+        });
+        await bidi.evalJs(
+          ctx,
+          `(() => { document.documentElement.classList.toggle('dark', '${theme}' === 'dark'); return new Promise((r) => setTimeout(r, 450)); })()`
+        );
+        const ideAudit = await bidi.evalJs(
+          ctx,
+          `new Promise((resolve) => {
+            const tplBtn = Array.from(document.querySelectorAll('main button')).find((b) =>
+              /Mẫu code|Templates/i.test((b.textContent || '').trim())
+            );
+            const setBtn = Array.from(document.querySelectorAll('main button')).find((b) =>
+              /Cài đặt IDE|Editor Settings/i.test((b.getAttribute('aria-label') || b.textContent || '').trim())
+            );
+            const cloudBtn = Array.from(document.querySelectorAll('main button')).find((b) =>
+              /Kho Cloud|Cloud/i.test((b.textContent || '').trim())
+            );
+            if (!tplBtn || !setBtn || !cloudBtn) {
+              resolve({ ok: false, reason: 'missing ide toolbar button' });
+              return;
+            }
+            tplBtn.click();
+            setTimeout(() => {
+              const tplMenu = document.querySelector('[data-ide-templates-menu="true"]');
+              const tr = tplMenu ? tplMenu.getBoundingClientRect() : null;
+              const tplHit = tr ? document.elementFromPoint(tr.left + tr.width / 2, tr.top + Math.min(28, tr.height / 2)) : null;
+              const tplOk = Boolean(tplMenu && tr && tr.width > 0 && tplHit && tplMenu.contains(tplHit));
+
+              setBtn.click();
+              setTimeout(() => {
+                const setPop = document.querySelector('[data-ide-settings-popover="true"]');
+                const sr = setPop ? setPop.getBoundingClientRect() : null;
+                const setHit = sr ? document.elementFromPoint(sr.left + sr.width / 2, sr.top + Math.min(28, sr.height / 2)) : null;
+                const setOk = Boolean(setPop && sr && sr.width > 0 && setHit && setPop.contains(setHit));
+
+                cloudBtn.click();
+                setTimeout(() => {
+                  const drawerAside = document.querySelector('[role="dialog"] aside');
+                  const dr = drawerAside ? drawerAside.getBoundingClientRect() : null;
+                  const drHit = dr ? document.elementFromPoint(dr.left + dr.width / 2, dr.top + Math.min(48, dr.height / 2)) : null;
+                  const cloudOk = Boolean(drawerAside && dr && dr.width > 0 && drHit && drawerAside.contains(drHit));
+                  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                  setTimeout(() => {
+                    resolve({
+                      ok: tplOk && setOk && cloudOk,
+                      tplOk,
+                      setOk,
+                      cloudOk,
+                      drawerClosed: !document.querySelector('[role="dialog"] aside'),
+                    });
+                  }, 80);
+                }, 100);
+              }, 80);
+            }, 80);
+          })`
+        );
+        assert.ok(
+          ideAudit.ok && ideAudit.drawerClosed,
+          `[${theme} ${vp.width}] /liveide popover/drawer occlusion check failed: ${JSON.stringify(ideAudit)}`
+        );
+      }
+    }
+
+    // 6. Verify Admin Problem Editor -> MediaLibraryPickerModal hit-test in Dark + Light at 1280x800
+    for (const theme of ['dark', 'light']) {
+      await bidi.send('browsingContext.setViewport', { context: ctx, viewport: { width: 1280, height: 800 } });
+      await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/admin?tab=problems`, wait: 'complete' });
+      await bidi.evalJs(
+        ctx,
+        `(() => {
+          localStorage.setItem('tyyoj_theme', '${theme}');
+          document.documentElement.classList.toggle('dark', '${theme}' === 'dark');
+          return new Promise((r) => setTimeout(r, 450));
+        })()`
+      );
+      const adminMediaModalCheck = await bidi.evalJs(
+        ctx,
+        `new Promise((resolve) => {
+          const addBtn = Array.from(document.querySelectorAll('main button')).find((b) =>
+            /Thêm bài tập|Add Problem|Tạo bài tập|Create Problem/i.test((b.textContent || '').trim())
+          );
+          if (!addBtn) { resolve({ ok: false, reason: 'Add Problem button missing' }); return; }
+          addBtn.click();
+          setTimeout(() => {
+            const mediaBtns = Array.from(document.querySelectorAll('main button')).filter((b) =>
+              !b.closest('aside[data-admin-sidebar="true"]') &&
+              /Chèn từ Media|Chọn từ Thư viện Media|Pick from Media/i.test((b.textContent || '').trim())
+            );
+            if (!mediaBtns.length) { resolve({ ok: false, reason: 'Media Library picker trigger missing' }); return; }
+            mediaBtns[0].click();
+            setTimeout(() => {
+              const dlg = document.querySelector('[role="dialog"]');
+              const card = dlg ? dlg.querySelector('h3')?.closest('.rounded-2xl') : null;
+              if (!dlg || !card) { resolve({ ok: false, reason: 'MediaLibraryPickerModal did not open' }); return; }
+              const r = card.getBoundingClientRect();
+              const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(40, r.height / 2));
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              setTimeout(() => {
+                resolve({
+                  ok: r.width > 200 && r.height > 150 && Boolean(hit && card.contains(hit)),
+                  closed: !document.querySelector('[role="dialog"]'),
+                });
+              }, 80);
+            }, 180);
+          }, 350);
+        })`
+      );
+      assert.ok(
+        adminMediaModalCheck.ok && adminMediaModalCheck.closed,
+        `[${theme}] Admin MediaLibraryPickerModal hit-test failed: ${JSON.stringify(adminMediaModalCheck)}`
+      );
+    }
+    console.log('  [PASS] Full Dark & Light mode elementFromPoint occlusion audit (Modals, Drawers, Popovers, Split-Pane, Sticky Sidebars) verified in Chromium.');
 
     assert.equal(
       bidi.consoleErrors.length,
