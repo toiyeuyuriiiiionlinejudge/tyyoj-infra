@@ -140,6 +140,11 @@ export TYYOJ_LIVE_URL="http://127.0.0.1:7729"
 export TYYOJ_MEDIA_URL="http://127.0.0.1:18081"
 export MEDIA_BASE_URL="http://127.0.0.1:17729"
 export TYYOJ_PROBLEMS_SEED_ONCE="0"
+export JUDGE_WATCHDOG_BOOT_GRACE_SECS="4"
+export JUDGE_WATCHDOG_INTERVAL_SECS="2"
+export JUDGE_WATCHDOG_DISCONNECT_GRACE_SECS="2"
+export JUDGE_START_VERIFY_SECS="3"
+export JUDGE_START_STABILIZE_SECS="0"
 
 # 3. Generate isolated unprivileged Nginx configuration on Port 17729
 cat > "$TEST_TMP/test_nginx.conf" <<EOF

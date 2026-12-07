@@ -208,9 +208,13 @@ echo "[ok] Production seed complete"
 # ── 8. Start full production stack ──────────────────────────────────────────
 echo "Removing stale orphan judge containers (if any) and recreating application containers..."
 for ORPHAN_J in $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^tyyoj-judge-tyyoj-judge-' || true); do
-  podman rm -f "$ORPHAN_J" >/dev/null 2>&1 || true
+  podman rm -f -t 2 "$ORPHAN_J" >/dev/null 2>&1 || true
 done
-podman rm -f tyyoj-nginx-prod tyyoj-judge-prod tyyoj-ide-runner-prod tyyoj-backend-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod >/dev/null 2>&1 || true
+for APP_C in tyyoj-nginx-prod tyyoj-judge-prod tyyoj-ide-runner-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-backend-prod; do
+  if podman container exists "$APP_C" 2>/dev/null; then
+    podman rm -f -t 3 "$APP_C" >/dev/null
+  fi
+done
 podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build --no-deps \
   tyyoj-ide-runner tyyoj-backend tyyoj-judge tyyoj-realtime tyyoj-media tyyoj-docs nginx
 

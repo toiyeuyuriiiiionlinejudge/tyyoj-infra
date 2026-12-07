@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "14"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "15"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -196,6 +196,8 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 13 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=14 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 14 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=15 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 15 AND success = TRUE;")" "1"
     assert_eq "$label: profiles.rating default is 0" \
         "$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'rating';")" "0"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
@@ -286,6 +288,13 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_contest_registrations_contest';")" "0"
     assert_eq "$label: contests_key_key constraint removed" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_constraint WHERE conname = 'contests_key_key';")" "0"
+
+    for col in auto_start container_name auto_start_disabled_by_crash last_auto_start_at last_crash_at last_crash_reason last_crash_error_id; do
+        assert_eq "$label: judge_judge.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'judge_judge' AND column_name = '${col}';")" "1"
+    done
+    assert_eq "$label: idx_judge_judge_auto_start exists" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'judge_judge' AND indexname = 'idx_judge_judge_auto_start';")" "1"
 }
 
 echo "=========================================================="
@@ -484,6 +493,38 @@ assert_eq "Test E: virtual contest submission backfilled is_virtual=true" \
     "$(psql_val "$FRESH_DB_URL" "SELECT s.is_virtual FROM submissions s JOIN users u ON u.id = s.user_id WHERE s.contest_id = (SELECT id FROM contests WHERE key = 'mig014_pt') AND u.username = 'mig_rated_1500' ORDER BY s.id DESC LIMIT 1;")" "t"
 assert_eq "Test E: submission_testcases.is_pretest restored" \
     "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submission_testcases' AND column_name = 'is_pretest';")" "1"
+
+# ------------------------------------------------------------------------------
+# Test F: Migration 015 per-judge auto-start & crash circuit-breaker columns
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test F] Migration 015 judge_judge auto-start & crash tracking..."
+psql "$FRESH_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM _sqlx_migrations WHERE version = 15;
+DROP INDEX IF EXISTS idx_judge_judge_auto_start;
+ALTER TABLE judge_judge
+    DROP COLUMN IF EXISTS auto_start,
+    DROP COLUMN IF EXISTS container_name,
+    DROP COLUMN IF EXISTS auto_start_disabled_by_crash,
+    DROP COLUMN IF EXISTS last_auto_start_at,
+    DROP COLUMN IF EXISTS last_crash_at,
+    DROP COLUMN IF EXISTS last_crash_reason,
+    DROP COLUMN IF EXISTS last_crash_error_id;
+SQL
+
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$FRESH_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+assert_eq "Test F: judge_judge.auto_start restored" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'judge_judge' AND column_name = 'auto_start';")" "1"
+assert_eq "Test F: judge_judge.auto_start_disabled_by_crash restored" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'judge_judge' AND column_name = 'auto_start_disabled_by_crash';")" "1"
+assert_eq "Test F: judge_judge.last_crash_error_id restored" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'judge_judge' AND column_name = 'last_crash_error_id';")" "1"
+assert_eq "Test F: idx_judge_judge_auto_start restored" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'judge_judge' AND indexname = 'idx_judge_judge_auto_start';")" "1"
 
 echo ""
 echo "ALL CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS PASSED!"
