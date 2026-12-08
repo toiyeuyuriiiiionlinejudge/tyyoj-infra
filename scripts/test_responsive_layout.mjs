@@ -1131,6 +1131,261 @@ async function main() {
     }
     console.log('  [PASS] Full Dark & Light mode elementFromPoint occlusion audit (Modals, Drawers, Popovers, Split-Pane, Sticky Sidebars) verified in Chromium.');
 
+    // 7. Verify Olympiad Single-Problem Vector PDF Export DOM, self-hosted CMU fonts, zero external CDN requests,
+    // borderless vertical meta table, transparent inline code, visible bullets, and orphan-heading pagination.
+    const pdfAuditCode = `CMUPDFAUDIT_${Date.now() % 100000}`;
+    try {
+      const fillerParagraphs = Array.from({ length: 19 }, (_, idx) =>
+        `Đoạn mô tả bài toán số ${idx + 1} dùng tệp \`PHANMEM.INP\` và biểu thức $\\sum_{i=1}^{n} a_i \\le 10^9$ để kiểm tra căn đều hai lề tiếng Việt và chiều cao dòng chuẩn Computer Modern trên khổ giấy A4.`
+      );
+      const pdfDescription = [
+        'Cho $n$ đoạn dữ liệu xử lý bằng tệp `PHANMEM.INP` và xuất kết quả ra `PHANMEM.OUT`.',
+        '',
+        '- Điều kiện thứ nhất với mã nội tuyến `dp[i]` phải hiển thị dấu chấm đầu dòng rõ ràng.',
+        '- Điều kiện thứ hai cho $1 \\le n \\le 10^5$ và $\\max(a_i) \\le 10^9$.',
+        '',
+        ...fillerParagraphs,
+        '',
+        '## Ví dụ',
+        '',
+        ':::sample',
+        ':::input',
+        '3',
+        '1 2 3',
+        ':::',
+        ':::output',
+        '6',
+        ':::',
+        ':::',
+      ].join('\n\n');
+
+      const mkPdfRes = await fetch(`${BASE_URL}/api/v2/admin/problems`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          code: pdfAuditCode,
+          name: 'Phần mềm',
+          points: 6,
+          time_limit: 2.0,
+          memory_limit: 262144,
+          is_public: true,
+          description: pdfDescription,
+        }),
+      });
+      assert.equal(mkPdfRes.status, 201, `Expected 201 creating PDF audit problem, got ${mkPdfRes.status}`);
+
+      const putDataRes = await fetch(`${BASE_URL}/api/v2/admin/problems/${pdfAuditCode}/data`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          io_method: 'file',
+          io_input_file: 'PHANMEM.INP',
+          io_output_file: 'PHANMEM.OUT',
+        }),
+      });
+      assert.equal(putDataRes.status, 200, `Expected 200 updating PDF audit I/O metadata, got ${putDataRes.status}`);
+
+      await bidi.send('browsingContext.setViewport', { context: ctx, viewport: { width: 1280, height: 800 } });
+      await bidi.evalJs(ctx, `localStorage.setItem('tyyoj_lang', 'vi')`);
+      await bidi.send('browsingContext.navigate', { context: ctx, url: `${BASE_URL}/problem/${pdfAuditCode}`, wait: 'complete' });
+      await bidi.evalJs(
+        ctx,
+        `new Promise((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (document.querySelector('[data-testid="problem-export-pdf-btn"]')) {
+              resolve(true);
+              return;
+            }
+            if (Date.now() >= deadline) {
+              reject(new Error('Timed out waiting for problem-export-pdf-btn'));
+              return;
+            }
+            setTimeout(poll, 100);
+          };
+          poll();
+        })`
+      );
+
+      const pdfDomAudit = await bidi.evalJs(
+        ctx,
+        `new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Timed out waiting for print iframe capture')), 10000);
+          const origAppend = document.body.appendChild.bind(document.body);
+          document.body.appendChild = function patchedAppend(node) {
+            const ret = origAppend(node);
+            if (node && node.tagName === 'IFRAME' && node.getAttribute('aria-hidden') === 'true') {
+              document.body.appendChild = origAppend;
+              const doc = node.contentDocument;
+              const win = node.contentWindow;
+              if (!doc || !win) {
+                clearTimeout(timeout);
+                reject(new Error('Hidden print iframe missing contentDocument/contentWindow'));
+                return ret;
+              }
+              const origOpen = doc.open.bind(doc);
+              doc.open = function patchedOpen(...args) {
+                const opened = origOpen(...args);
+                const origClose = doc.close.bind(doc);
+                doc.close = function patchedClose() {
+                  origClose();
+                  win.print = () => {
+                    clearTimeout(timeout);
+                    try {
+                      const origin = window.location.origin;
+                      const pages = Array.from(doc.querySelectorAll('.olymp-page'));
+                      const titleEl = doc.querySelector('.olymp-problem-title');
+                      const metaTd = doc.querySelector('.olymp-meta-table td');
+                      const metaMono = doc.querySelector('.olymp-meta-table .olymp-mono');
+                      const metaRows = doc.querySelectorAll('.olymp-meta-table tr').length;
+                      const inlineCode = doc.querySelector('.olymp-body code');
+                      const listUl = doc.querySelector('.olymp-body ul');
+                      const listLi = doc.querySelector('.olymp-body li');
+                      const sampleTh = doc.querySelector('.olymp-sample-table th');
+                      const sampleTable = doc.querySelector('.olymp-sample-table');
+
+                      const titleCs = titleEl ? win.getComputedStyle(titleEl) : null;
+                      const bodyCs = doc.querySelector('.olymp-body') ? win.getComputedStyle(doc.querySelector('.olymp-body')) : null;
+                      const metaTdCs = metaTd ? win.getComputedStyle(metaTd) : null;
+                      const metaMonoCs = metaMono ? win.getComputedStyle(metaMono) : null;
+                      const codeCs = inlineCode ? win.getComputedStyle(inlineCode) : null;
+                      const ulCs = listUl ? win.getComputedStyle(listUl) : null;
+                      const liCs = listLi ? win.getComputedStyle(listLi) : null;
+                      const sampleThCs = sampleTh ? win.getComputedStyle(sampleTh) : null;
+
+                      const fontEntries = Array.from(doc.fonts).map((f) => ({
+                        family: f.family.replace(/^["']|["']$/g, ''),
+                        weight: f.weight,
+                        style: f.style,
+                        status: f.status,
+                      }));
+
+                      const loadedResources = [
+                        ...performance.getEntriesByType('resource').map((r) => r.name),
+                        ...win.performance.getEntriesByType('resource').map((r) => r.name),
+                      ];
+                      const externalRequests = loadedResources.filter(
+                        (u) => u && !u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:') && !u.startsWith('about:')
+                      );
+                      const linkHrefs = Array.from(doc.querySelectorAll('link[rel="stylesheet"]')).map((l) => l.getAttribute('href') || '');
+
+                      const lastChildrenByPage = pages.map((pg, idx) => {
+                        const bodyEl = pg.querySelector('.olymp-body');
+                        const last = bodyEl ? bodyEl.lastElementChild : null;
+                        return {
+                          pageIndex: idx,
+                          lastTag: last ? last.tagName : null,
+                          lastClass: last ? last.className : '',
+                          lastText: last ? (last.textContent || '').trim().slice(0, 40) : '',
+                        };
+                      });
+
+                      const exampleHeading = Array.from(doc.querySelectorAll('.olymp-body h1, .olymp-body h2, .olymp-body h3, .olymp-body .section-title')).find((el) =>
+                        /Ví dụ|Sample/i.test((el.textContent || '').trim())
+                      );
+                      const exampleHeadingPage = exampleHeading ? pages.indexOf(exampleHeading.closest('.olymp-page')) : -1;
+                      const sampleTablePage = sampleTable ? pages.indexOf(sampleTable.closest('.olymp-page')) : -1;
+
+                      resolve({
+                        pageCount: pages.length,
+                        hasContestHeader: Boolean(doc.querySelector('.olymp-page-header')),
+                        hasFooter: Boolean(doc.querySelector('.olymp-page-footer')),
+                        titleText: titleEl ? (titleEl.textContent || '').trim() : '',
+                        titleFont: titleCs ? titleCs.fontFamily : '',
+                        titleFontSizePx: titleCs ? parseFloat(titleCs.fontSize) : 0,
+                        bodyFont: bodyCs ? bodyCs.fontFamily : '',
+                        bodyFontSizePx: bodyCs ? parseFloat(bodyCs.fontSize) : 0,
+                        metaRows,
+                        metaBorderTopWidth: metaTdCs ? metaTdCs.borderTopWidth : '',
+                        metaMonoFont: metaMonoCs ? metaMonoCs.fontFamily : '',
+                        codeFont: codeCs ? codeCs.fontFamily : '',
+                        codeBg: codeCs ? codeCs.backgroundColor : '',
+                        ulListStyle: ulCs ? ulCs.listStyleType : '',
+                        liDisplay: liCs ? liCs.display : '',
+                        sampleThFont: sampleThCs ? sampleThCs.fontFamily : '',
+                        sampleThBorderStyle: sampleThCs ? sampleThCs.borderTopStyle : '',
+                        sampleThText: sampleTh ? (sampleTh.textContent || '').trim() : '',
+                        cmuSerifLoaded: fontEntries.some((f) => f.family === 'CMU Serif' && f.status === 'loaded'),
+                        cmuTypewriterLoaded: fontEntries.some((f) => f.family === 'CMU Typewriter Text' && f.status === 'loaded'),
+                        externalRequests,
+                        linkHrefs,
+                        hasScriptTags: doc.querySelectorAll('script').length > 0,
+                        lastChildrenByPage,
+                        exampleHeadingPage,
+                        sampleTablePage,
+                        exampleAdjacentToSample: Boolean(exampleHeading && sampleTable && exampleHeading.nextElementSibling === sampleTable),
+                      });
+                    } catch (err) {
+                      reject(err);
+                    } finally {
+                      window.dispatchEvent(new Event('afterprint'));
+                    }
+                  };
+                  return;
+                };
+                return opened;
+              };
+            }
+            return ret;
+          };
+
+          const exportBtn = document.querySelector('[data-testid="problem-export-pdf-btn"]');
+          if (!exportBtn) {
+            clearTimeout(timeout);
+            reject(new Error('Missing [data-testid="problem-export-pdf-btn"]'));
+            return;
+          }
+          exportBtn.click();
+        })`
+      );
+
+      assert.equal(pdfDomAudit.hasContestHeader, false, 'Single problem PDF must omit contest .olymp-page-header');
+      assert.equal(pdfDomAudit.hasFooter, true, 'Expected .olymp-page-footer in single problem PDF');
+      assert.equal(pdfDomAudit.hasScriptTags, false, 'Expected zero <script> tags inside print iframe');
+      assert.deepEqual(pdfDomAudit.externalRequests, [], `Expected zero external network requests, got ${JSON.stringify(pdfDomAudit.externalRequests)}`);
+      assert.ok(pdfDomAudit.linkHrefs.every((h) => /katex/i.test(h)), `Expected isolated KaTeX-only stylesheet links, got ${JSON.stringify(pdfDomAudit.linkHrefs)}`);
+      assert.equal(pdfDomAudit.cmuSerifLoaded, true, 'Expected CMU Serif font loaded in print iframe');
+      assert.equal(pdfDomAudit.cmuTypewriterLoaded, true, 'Expected CMU Typewriter Text font loaded in print iframe');
+      assert.ok(pdfDomAudit.titleText.includes('Phần mềm (6 điểm)'), `Unexpected PDF problem title: ${pdfDomAudit.titleText}`);
+      assert.ok(pdfDomAudit.titleFont.includes('CMU Serif'), `Expected CMU Serif title font, got ${pdfDomAudit.titleFont}`);
+      assert.ok(Math.abs(pdfDomAudit.titleFontSizePx - 24.666) < 1.2, `Expected ~18.5pt (24.67px) title font size, got ${pdfDomAudit.titleFontSizePx}`);
+      assert.ok(pdfDomAudit.bodyFont.includes('CMU Serif'), `Expected CMU Serif body font, got ${pdfDomAudit.bodyFont}`);
+      assert.ok(Math.abs(pdfDomAudit.bodyFontSizePx - 14.666) < 0.8, `Expected ~11pt (14.67px) body font size, got ${pdfDomAudit.bodyFontSizePx}`);
+      assert.equal(pdfDomAudit.metaRows, 4, `Expected 4 vertical rows in .olymp-meta-table, got ${pdfDomAudit.metaRows}`);
+      assert.equal(pdfDomAudit.metaBorderTopWidth, '0px', `Expected borderless .olymp-meta-table td, got ${pdfDomAudit.metaBorderTopWidth}`);
+      assert.ok(pdfDomAudit.metaMonoFont.includes('CMU Typewriter Text'), `Expected CMU Typewriter Text on file path, got ${pdfDomAudit.metaMonoFont}`);
+      assert.ok(pdfDomAudit.codeFont.includes('CMU Typewriter Text'), `Expected CMU Typewriter Text on inline code, got ${pdfDomAudit.codeFont}`);
+      assert.equal(pdfDomAudit.codeBg, 'rgba(0, 0, 0, 0)', `Expected transparent inline code background, got ${pdfDomAudit.codeBg}`);
+      assert.equal(pdfDomAudit.ulListStyle, 'disc', `Expected visible disc bullet markers, got ${pdfDomAudit.ulListStyle}`);
+      assert.equal(pdfDomAudit.liDisplay, 'list-item', `Expected list-item display on li, got ${pdfDomAudit.liDisplay}`);
+      assert.ok(pdfDomAudit.sampleThFont.includes('CMU Typewriter Text'), `Expected CMU Typewriter Text in sample table th, got ${pdfDomAudit.sampleThFont}`);
+      assert.equal(pdfDomAudit.sampleThBorderStyle, 'solid', `Expected solid black border on sample table th, got ${pdfDomAudit.sampleThBorderStyle}`);
+      assert.equal(pdfDomAudit.sampleThText, 'PHANMEM.INP', `Expected real I/O header PHANMEM.INP, got ${pdfDomAudit.sampleThText}`);
+      assert.ok(pdfDomAudit.pageCount >= 2, `Expected multi-page pagination (>= 2 pages), got ${pdfDomAudit.pageCount}`);
+      for (const pgTail of pdfDomAudit.lastChildrenByPage) {
+        assert.ok(
+          !['H1', 'H2', 'H3', 'H4'].includes(pgTail.lastTag || '') &&
+            !String(pgTail.lastClass || '').includes('section-title') &&
+            !String(pgTail.lastClass || '').includes('olymp-sample-title'),
+          `Found orphan heading at bottom of page ${pgTail.pageIndex + 1}: ${JSON.stringify(pgTail)}`
+        );
+      }
+      assert.ok(pdfDomAudit.exampleHeadingPage >= 0 && pdfDomAudit.exampleHeadingPage === pdfDomAudit.sampleTablePage, `Expected Ví dụ heading and sample table on same page (headingPage=${pdfDomAudit.exampleHeadingPage}, samplePage=${pdfDomAudit.sampleTablePage})`);
+      assert.equal(pdfDomAudit.exampleAdjacentToSample, true, 'Expected Ví dụ heading immediately preceding .olymp-sample-table');
+      console.log(`  [PASS] Live Olympiad PDF DOM audit passed in Chromium (${pdfDomAudit.pageCount} pages, CMU Serif & Typewriter loaded locally, zero external CDNs, zero orphan headings).`);
+    } finally {
+      await fetch(`${BASE_URL}/api/v2/admin/problems/${pdfAuditCode}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }).catch(() => {});
+    }
+
     assert.equal(
       bidi.consoleErrors.length,
       0,
