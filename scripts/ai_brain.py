@@ -41,10 +41,64 @@ SKIP_DIRS = {
     "dist",
     "dist-ssr",
     ".ai_memory",
+    ".runtime",
+    "build",
+    "coverage",
+    ".next",
     "__pycache__",
     ".vite",
     ".cache",
 }
+
+GEMINI_RUNTIME_SKIP_DIRS = {
+    "brain",
+    "annotations",
+    "presence",
+    "crashes",
+    "plugin_data",
+    "updater",
+    "extensions",
+}
+
+LOCKFILE_NAMES = {
+    "package-lock.json",
+    "cargo.lock",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+}
+
+SUPPORTED_CODE_EXTS = {
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".css",
+    ".html",
+    ".sql",
+    ".toml",
+    ".yml",
+    ".yaml",
+    ".json",
+    ".sh",
+    ".py",
+    ".md",
+    ".mdx",
+    ".mdc",
+    ".conf",
+    ".txt",
+}
+
+SUPPORTED_FILENAMES = {
+    "containerfile",
+    "dockerfile",
+    "makefile",
+    "nginx.conf",
+}
+
+MAX_SKILL_RESOURCE_BYTES = 512 * 1024
 
 BINARY_EXTS = {
     ".png",
@@ -95,6 +149,7 @@ HIGHLIGHT_FAIL_RE = re.compile(r"(?i)(error|\[fail\]|traceback|panic|assert|exce
 
 RUST_FN_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)")
 RUST_TYPE_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(struct|enum|trait|mod)\s+([A-Za-z_][A-Za-z0-9_]*)")
+RUST_IMPL_RE = re.compile(r"^\s*impl(?:<[^>]+>)?\s+(?:[A-Za-z0-9_:<>]+\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)")
 RUST_ROUTE_RE = re.compile(r"""\.route\(\s*"([^"]+)"\s*,""")
 TS_EXPORT_RE = re.compile(
     r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(function|class|interface|type|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
@@ -104,6 +159,11 @@ SQL_OBJ_RE = re.compile(
     r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:UNIQUE\s+)?(TABLE|INDEX|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)",
     re.IGNORECASE,
 )
+SQL_ALTER_RE = re.compile(
+    r"^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+MD_HEADING_RE = re.compile(r"^(#{1,2})\s+(.+?)\s*$")
 PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?(def|class)\s+([A-Za-z_][A-Za-z0-9_]*)")
 SH_FN_RE = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)\s*\{")
 COMPOSE_SVC_RE = re.compile(r"^  ([a-zA-Z][a-zA-Z0-9_-]*):\s*$")
@@ -327,6 +387,16 @@ def init_schema(conn: sqlite3.Connection, db_name: str) -> None:
                 enabled INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS skill_resources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                skill_name TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                content_z BLOB NOT NULL,
+                sha256 TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(skill_name, rel_path)
+            );
+            CREATE INDEX IF NOT EXISTS idx_skill_resources_name ON skill_resources(skill_name);
             CREATE TABLE IF NOT EXISTS rules (
                 rule_key TEXT PRIMARY KEY,
                 category TEXT NOT NULL,
@@ -376,6 +446,15 @@ def init_schema(conn: sqlite3.Connection, db_name: str) -> None:
 # ---------------------------------------------------------------------------
 
 def detect_lang(rel_path: str) -> str:
+    fname = Path(rel_path).name.lower()
+    if fname in LOCKFILE_NAMES:
+        return "lockfile"
+    if fname in ("containerfile", "dockerfile"):
+        return "containerfile"
+    if fname == "makefile":
+        return "makefile"
+    if fname == "nginx.conf":
+        return "nginx"
     ext = Path(rel_path).suffix.lower()
     mapping = {
         ".rs": "rust",
@@ -383,16 +462,33 @@ def detect_lang(rel_path: str) -> str:
         ".tsx": "tsx",
         ".js": "javascript",
         ".jsx": "jsx",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
+        ".css": "css",
+        ".html": "html",
         ".sql": "sql",
         ".py": "python",
         ".sh": "shell",
         ".yml": "yaml",
         ".yaml": "yaml",
         ".toml": "toml",
+        ".json": "json",
         ".md": "markdown",
+        ".mdx": "markdown",
+        ".mdc": "markdown",
         ".conf": "nginx",
+        ".txt": "text",
     }
     return mapping.get(ext, ext.lstrip(".") or "text")
+
+
+def is_supported_repo_file(rel_path: str) -> bool:
+    fname = Path(rel_path).name.lower()
+    if fname in SUPPORTED_FILENAMES or fname in LOCKFILE_NAMES:
+        return True
+    if ".github/workflows/" in rel_path:
+        return True
+    return Path(rel_path).suffix.lower() in SUPPORTED_CODE_EXTS
 
 
 def find_block_end(lines: list[str], start_idx: int, lang: str) -> int:
@@ -422,6 +518,8 @@ def find_block_end(lines: list[str], start_idx: int, lang: str) -> int:
 
 
 def extract_symbols(repo: str, rel_path: str, lang: str, text: str) -> list[tuple[str, str, int, int, str]]:
+    if lang == "lockfile":
+        return []
     lines = text.splitlines()
     out: list[tuple[str, str, int, int, str]] = []
     if lang == "rust":
@@ -438,6 +536,11 @@ def extract_symbols(repo: str, rel_path: str, lang: str, text: str) -> list[tupl
             if m_ty:
                 end_l = find_block_end(lines, i, lang)
                 out.append((m_ty.group(1), m_ty.group(2), i + 1, end_l, line.strip()[:180]))
+                continue
+            m_imp = RUST_IMPL_RE.match(line)
+            if m_imp:
+                end_l = find_block_end(lines, i, lang)
+                out.append(("impl", m_imp.group(1), i + 1, end_l, line.strip()[:180]))
     elif lang in ("typescript", "tsx", "javascript", "jsx"):
         for i, line in enumerate(lines):
             rt = TS_ROUTE_RE.search(line)
@@ -453,6 +556,11 @@ def extract_symbols(repo: str, rel_path: str, lang: str, text: str) -> list[tupl
             if ms:
                 end_l = find_block_end(lines, i, lang)
                 out.append((ms.group(1).lower(), ms.group(2), i + 1, end_l, line.strip()[:180]))
+                continue
+            ma = SQL_ALTER_RE.match(line)
+            if ma:
+                end_l = find_block_end(lines, i, lang)
+                out.append(("alter_table", ma.group(1), i + 1, end_l, line.strip()[:180]))
     elif lang == "python":
         for i, line in enumerate(lines):
             mp = PY_DEF_RE.match(line)
@@ -464,7 +572,7 @@ def extract_symbols(repo: str, rel_path: str, lang: str, text: str) -> list[tupl
             if ms:
                 end_l = find_block_end(lines, i, lang)
                 out.append(("fn", ms.group(1), i + 1, end_l, line.strip()[:180]))
-    elif lang == "yaml" and "podman-compose" in rel_path:
+    elif lang == "yaml" and ("compose" in rel_path or "workflow" in rel_path):
         in_services = False
         for i, line in enumerate(lines):
             stripped = line.strip()
@@ -483,10 +591,23 @@ def extract_symbols(repo: str, rel_path: str, lang: str, text: str) -> list[tupl
             ml = loc_re.match(line)
             if ml:
                 out.append(("location", ml.group(1), i + 1, i + 1, line.strip()[:180]))
+    elif lang == "markdown":
+        in_fence = False
+        for i, line in enumerate(lines):
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            mh = MD_HEADING_RE.match(line)
+            if mh:
+                out.append(("heading", mh.group(2)[:100], i + 1, i + 1, line.strip()[:180]))
     return out
 
 
 def summarize_file_role(rel_path: str, lines: list[str], syms: list[tuple[str, str, int, int, str]]) -> str:
+    if Path(rel_path).name.lower() in LOCKFILE_NAMES:
+        return f"{Path(rel_path).name}: dependency lockfile (metadata only)"
     for line in lines[:8]:
         clean = line.strip()
         if clean.startswith("//!") or clean.startswith("# ") or clean.startswith("* "):
@@ -501,7 +622,8 @@ def summarize_file_role(rel_path: str, lines: list[str], syms: list[tuple[str, s
 
 def rebuild_code_index(root: Path, full: bool = False) -> dict[str, int]:
     now = now_iso()
-    stats = {"repos": 0, "files_indexed": 0, "files_skipped": 0, "symbols": 0, "removed": 0}
+    stats = {"repos": 0, "files_indexed": 0, "files_skipped": 0, "files_total": 0, "symbols": 0, "removed": 0}
+    repo_rows_summary: list[tuple[str, str, str, int]] = []
     with closing(open_db(root, "code_index.db")) as conn:
         if full:
             conn.execute("DELETE FROM symbols")
@@ -539,12 +661,18 @@ def rebuild_code_index(root: Path, full: bool = False) -> dict[str, int]:
             for dp, dns, fns in os.walk(rdir):
                 dns[:] = [d for d in sorted(dns) if d not in SKIP_DIRS]
                 for fn in sorted(fns):
-                    if fn.startswith(".env") or fn in ("AI_REQUIREMENTS.md", "TODO.md", "GITHUB_AUDIT_REPORT.md"):
+                    if (fn.startswith(".env") and fn != ".env.example") or fn in (
+                        "AI_REQUIREMENTS.md",
+                        "TODO.md",
+                        "GITHUB_AUDIT_REPORT.md",
+                    ):
                         continue
                     fp = Path(dp) / fn
                     if fp.suffix.lower() in BINARY_EXTS:
                         continue
                     rel = fp.relative_to(rdir).as_posix()
+                    if not is_supported_repo_file(rel):
+                        continue
                     try:
                         raw_bytes = fp.read_bytes()
                     except OSError:
@@ -557,11 +685,12 @@ def rebuild_code_index(root: Path, full: bool = False) -> dict[str, int]:
                     if not full and existing.get((repo, rel)) == digest:
                         stats["files_skipped"] += 1
                         continue
-                    text = raw_bytes.decode("utf-8", errors="replace")
-                    lines = text.splitlines()
+                    raw_text = raw_bytes.decode("utf-8", errors="replace")
+                    clean_text = scrub_secrets(raw_text)
+                    lines = clean_text.splitlines()
                     lang = detect_lang(rel)
-                    syms = extract_symbols(repo, rel, lang, text)
-                    role = summarize_file_role(rel, lines, syms)
+                    syms = extract_symbols(repo, rel, lang, clean_text)
+                    role = scrub_secrets(summarize_file_role(rel, lines, syms))
                     conn.execute(
                         """
                         INSERT INTO files (repo, rel_path, lang, line_count, sha256, role_summary)
@@ -577,7 +706,7 @@ def rebuild_code_index(root: Path, full: bool = False) -> dict[str, int]:
                     conn.execute("DELETE FROM symbols WHERE repo=? AND rel_path=?", (repo, rel))
                     conn.executemany(
                         "INSERT INTO symbols (repo, rel_path, kind, name, start_line, end_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        [(repo, rel, k, n, sl, el, sig) for (k, n, sl, el, sig) in syms],
+                        [(repo, rel, k, scrub_secrets(n), sl, el, scrub_secrets(sig)) for (k, n, sl, el, sig) in syms],
                     )
                     stats["files_indexed"] += 1
                     dirty_fts = True
@@ -590,10 +719,12 @@ def rebuild_code_index(root: Path, full: bool = False) -> dict[str, int]:
                     branch=excluded.branch,
                     head_sha=excluded.head_sha,
                     file_count=excluded.file_count,
-                    updated_at=excluded.updated_at
+                    updated_at=excluded.updated_at,
+                    summary=excluded.summary
                 """,
                 (repo, branch, head_sha, repo_files, now, f"{repo} ({branch}@{head_sha})"),
             )
+            repo_rows_summary.append((repo, branch, head_sha, repo_files))
             stats["repos"] += 1
 
         for stale_repo, stale_rel in set(existing.keys()) - seen_paths:
@@ -605,10 +736,44 @@ def rebuild_code_index(root: Path, full: bool = False) -> dict[str, int]:
         if dirty_fts:
             conn.execute("DELETE FROM symbols_fts")
             conn.execute(
-                "INSERT INTO symbols_fts (repo, rel_path, kind, name, signature) SELECT repo, rel_path, kind, name, signature FROM symbols"
+                "INSERT INTO symbols_fts (rowid, repo, rel_path, kind, name, signature) SELECT id, repo, rel_path, kind, name, signature FROM symbols"
             )
+        stats["files_total"] = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
         stats["symbols"] = conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
         conn.commit()
+
+    # Keep context_memory.db live architecture/repo snapshot synchronized
+    if repo_rows_summary:
+        snapshot_lines = [
+            f"# TYYOJ Live 9-Repo Inventory ({now})",
+            "",
+            f"- Repositories: {stats['repos']}",
+            f"- Indexed files: {stats['files_total']}",
+            f"- Extracted symbols: {stats['symbols']}",
+            "",
+            "| Repository | Branch | HEAD | Files |",
+            "|---|---|---|---:|",
+        ]
+        for r_name, r_br, r_sha, r_cnt in repo_rows_summary:
+            snapshot_lines.append(f"| `{r_name}` | `{r_br or '-'}` | `{r_sha or '-'}` | {r_cnt} |")
+        snapshot_md = "\n".join(snapshot_lines)
+        compact_desc = (
+            f"Live 9-repo index refreshed at {now}: "
+            + ", ".join(f"{r}@{s or '?'}({c})" for r, _, s, c in repo_rows_summary)
+            + f" [files={stats['files_total']}, symbols={stats['symbols']}]."
+        )
+        with closing(open_db(root, "context_memory.db")) as ctx_conn:
+            upsert_ai_doc(ctx_conn, "system:repo_inventory", "TYYOJ 9-Repository Live Snapshot", "architecture", snapshot_md)
+            upsert_decision(
+                ctx_conn,
+                "tyyoj.inventory.repos",
+                compact_desc,
+                refs=",".join(REPOS),
+                tags="repos,inventory,architecture,snapshot",
+            )
+            rebuild_context_fts(ctx_conn)
+            ctx_conn.commit()
+
     return stats
 
 
@@ -797,8 +962,21 @@ def seed_default_rules(conn: sqlite3.Connection, root_ai_text: str | None = None
 def sync_skills_rules_fts(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM skills_rules_fts")
     conn.execute(
-        "INSERT INTO skills_rules_fts (entry_type, item_key, category, summary, triggers) "
-        "SELECT 'skill', name, scope, description, triggers FROM skills WHERE enabled = 1"
+        """
+        INSERT INTO skills_rules_fts (entry_type, item_key, category, summary, triggers)
+        SELECT
+            'skill',
+            s.name,
+            s.scope,
+            s.description,
+            TRIM(s.triggers || ' ' || COALESCE((
+                SELECT GROUP_CONCAT(r.rel_path, ' ')
+                FROM skill_resources r
+                WHERE r.skill_name = s.name
+            ), ''))
+        FROM skills s
+        WHERE s.enabled = 1
+        """
     )
     conn.execute(
         "INSERT INTO skills_rules_fts (entry_type, item_key, category, summary, triggers) "
@@ -950,7 +1128,7 @@ def migrate_ai_files(root: Path) -> dict[str, int]:
 # ---------------------------------------------------------------------------
 
 def parse_skill_markdown(raw: str, fallback_name: str) -> tuple[str, str, str, str]:
-    text = raw.strip()
+    text = raw.replace("\r\n", "\n").strip()
     name = fallback_name
     desc = ""
     triggers = ""
@@ -970,13 +1148,15 @@ def parse_skill_markdown(raw: str, fallback_name: str) -> tuple[str, str, str, s
                     val = v.strip().strip("'\"")
                     if current_key == "name" and val:
                         name = val
-                    elif current_key == "description" and val:
-                        desc = val
-                    elif current_key in ("triggers", "trigger", "tags") and val:
-                        triggers = val
+                    elif current_key == "description":
+                        if val and val not in ("|", ">", "|-", ">-"):
+                            desc = val
+                    elif current_key in ("triggers", "trigger", "tags", "keywords") and val:
+                        if val not in ("|", ">", "|-", ">-"):
+                            triggers = val
                 elif current_key == "description" and ln.startswith(" "):
                     desc = (desc + " " + ln.strip()).strip()
-                elif current_key in ("triggers", "trigger", "tags") and ln.strip().startswith("- "):
+                elif current_key in ("triggers", "trigger", "tags", "keywords") and ln.strip().startswith("- "):
                     triggers = (triggers + ", " + ln.strip()[2:].strip()).strip(", ")
 
     if not desc:
@@ -990,79 +1170,242 @@ def parse_skill_markdown(raw: str, fallback_name: str) -> tuple[str, str, str, s
     return name[:100], desc[:400], triggers[:300], body
 
 
-def scan_skills_and_rules(root: Path) -> dict[str, int]:
-    home = Path.home()
-    skill_roots: list[tuple[str, Path]] = []
+SKILL_RESOURCE_TEXT_EXTS = {
+    ".md",
+    ".mdx",
+    ".mdc",
+    ".txt",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".sh",
+    ".bash",
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".css",
+    ".html",
+    ".sql",
+    ".rs",
+}
 
-    for base_rel in [".agent/skills", ".agents/skills", ".claude/skills"]:
-        p = root / base_rel
-        if p.is_dir():
-            skill_roots.append(("workspace", p))
-    for repo in REPOS:
-        for base_rel in [".agent/skills", ".agents/skills", ".claude/skills"]:
-            p = root / repo / base_rel
-            if p.is_dir():
-                skill_roots.append((f"repo:{repo}", p))
+GEMINI_EXCLUDE_FILES = {
+    "antigravity-oauth-token",
+    "installation_id",
+    "last_check.timestamp",
+    ".migrated",
+}
 
-    home_skill_dirs = [
-        home / ".agent/skills",
-        home / ".agents/skills",
-        home / ".gemini/antigravity/skills",
-        home / ".gemini/config/skills",
-        home / ".claude/skills",
-        home / ".codex/skills",
-    ]
-    plugins_dir = home / ".gemini/config/plugins"
-    if plugins_dir.is_dir():
-        for pd in sorted(plugins_dir.iterdir()):
-            sk = pd / "skills"
-            if sk.is_dir():
-                home_skill_dirs.append(sk)
-    for hp in home_skill_dirs:
-        if hp.is_dir():
-            skill_roots.append(("global", hp))
 
-    rule_files: list[tuple[str, str, Path]] = []
-    for base in [root, *(root / r for r in REPOS)]:
-        scope = "workspace" if base == root else f"repo:{base.name}"
-        for rname in [".cursorrules", "AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"]:
-            rf = base / rname
-            if rf.is_file():
-                rule_files.append((scope, rname, rf))
-        cr_dir = base / ".cursor/rules"
-        if cr_dir.is_dir():
-            for cf in sorted(cr_dir.rglob("*")):
-                if cf.is_file() and cf.suffix in (".md", ".mdc", ".txt"):
-                    rule_files.append((scope, cf.name, cf))
-    home_cr = home / ".cursor/rules"
-    if home_cr.is_dir():
-        for cf in sorted(home_cr.rglob("*")):
-            if cf.is_file() and cf.suffix in (".md", ".mdc", ".txt"):
-                rule_files.append(("global", cf.name, cf))
+def _format_display_path(fp: Path, root: Path, home: Path) -> str:
+    try:
+        return fp.relative_to(root).as_posix()
+    except ValueError:
+        pass
+    try:
+        return f"~/{fp.relative_to(home).as_posix()}"
+    except ValueError:
+        pass
+    return str(fp)
 
-    now = now_iso()
-    seen_skills: dict[str, tuple[str, str, str, str, str, str]] = {}
-    for scope, sdir in skill_roots:
-        for skill_md in sorted(sdir.rglob("SKILL.md")):
+
+def _safe_walk_files(scan_dir: Path, is_gemini: bool = False) -> list[Path]:
+    found: list[Path] = []
+    visited_realdirs: set[str] = set()
+    for dp, dns, fns in os.walk(scan_dir, followlinks=True):
+        real_dp = os.path.realpath(dp)
+        if real_dp in visited_realdirs:
+            dns[:] = []
+            continue
+        visited_realdirs.add(real_dp)
+
+        kept_dirs: list[str] = []
+        for d in sorted(dns):
+            if d in SKIP_DIRS:
+                continue
+            if is_gemini and d in GEMINI_RUNTIME_SKIP_DIRS:
+                continue
+            sub_real = os.path.realpath(os.path.join(dp, d))
+            if sub_real not in visited_realdirs:
+                kept_dirs.append(d)
+        dns[:] = kept_dirs
+
+        for fn in sorted(fns):
+            if fn in GEMINI_EXCLUDE_FILES:
+                continue
+            if is_gemini and (fn.endswith((".pb", ".pbtxt", ".lock")) or "oauth" in fn.lower()):
+                continue
+            if fn.startswith(".env") and fn != ".env.example":
+                continue
+            fp = Path(dp) / fn
+            suf = fp.suffix.lower()
+            if suf in BINARY_EXTS or suf == ".svg":
+                continue
             try:
-                raw = skill_md.read_text(encoding="utf-8", errors="replace")
+                if fp.stat().st_size > MAX_SKILL_RESOURCE_BYTES:
+                    continue
             except OSError:
                 continue
-            name, desc, triggers, body = parse_skill_markdown(raw, skill_md.parent.name)
-            clean_body = scrub_secrets(body)
-            sha = hashlib.sha256(clean_body.encode("utf-8")).hexdigest()
-            # Workspace / repo scope overrides global if duplicate skill names exist
-            if name in seen_skills and scope == "global" and seen_skills[name][1] != "global":
+            found.append(fp)
+    return found
+
+
+def _classify_rule_category(rel_label: str) -> str:
+    low = rel_label.lower()
+    if ".skill-lock" in low:
+        return "skill-lock"
+    if "conversion_tools" in low:
+        return "conversion-tools"
+    if "/workflows/" in f"/{low}" or low.startswith("workflows/"):
+        return "workflows"
+    if "/prompts/" in f"/{low}" or low.startswith("prompts/"):
+        return "prompts"
+    if "/examples/" in f"/{low}" or low.startswith("examples/"):
+        return "examples"
+    if "/commands/" in f"/{low}" or low.startswith("commands/"):
+        return "commands"
+    if "/rules/" in f"/{low}" or low.endswith(".mdc") or ".cursorrules" in low:
+        return "rules"
+    return "workspace-rules"
+
+
+def _is_rule_candidate(fp: Path, is_gemini: bool) -> bool:
+    name = fp.name
+    suf = fp.suffix.lower()
+    special_names = {
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        ".cursorrules",
+        "copilot-instructions.md",
+        "AI_REQUIREMENTS.md",
+        ".skill-lock.json",
+        "CONVERSION_PROCESS.md",
+        "requirements.txt",
+    }
+    if is_gemini:
+        posix = fp.as_posix().lower()
+        return (
+            name in {"AGENTS.md", "CLAUDE.md", "GEMINI.md", "copilot-instructions.md"}
+            or suf == ".mdc"
+            or (
+                suf in SKILL_RESOURCE_TEXT_EXTS
+                and any(seg in posix for seg in ("/rules/", "/workflows/", "/prompts/", "/commands/", "/examples/", "/guidelines"))
+            )
+        )
+    return name in special_names or suf in SKILL_RESOURCE_TEXT_EXTS
+
+
+def scan_skills_and_rules(root: Path, extra_skill_dirs: list[str] | None = None) -> dict[str, int]:
+    home = Path.home()
+    scan_roots: list[tuple[str, Path, bool]] = []
+    standalone_rule_files: list[tuple[str, str, Path]] = []
+
+    def _add_root(scope: str, path_obj: Path, is_gemini_flag: bool = False) -> None:
+        if path_obj.is_dir():
+            scan_roots.append((scope, path_obj, is_gemini_flag))
+
+    # Global home directories (lowest priority so workspace/repo overrides if duplicate name)
+    _add_root("global", home / ".gemini", True)
+    _add_root("global", home / ".cursor", False)
+    _add_root("global", home / ".codex", False)
+    _add_root("global", home / ".claude", False)
+    _add_root("global", home / ".agent", False)
+    _add_root("global", home / ".agents", False)
+
+    env_extras = [d.strip() for d in os.environ.get("AI_BRAIN_SKILL_DIRS", "").split(":") if d.strip()]
+    for raw_dir in [*env_extras, *(extra_skill_dirs or [])]:
+        p = Path(raw_dir).expanduser().resolve()
+        if not p.is_dir():
+            continue
+        scope = "global"
+        try:
+            rel_ws = p.relative_to(root).as_posix()
+            first_part = rel_ws.split("/", 1)[0]
+            scope = f"repo:{first_part}" if first_part in REPOS and first_part != "tyyoj" else "workspace"
+        except ValueError:
+            pass
+        _add_root(scope, p, ".gemini" in p.parts)
+
+    for repo in REPOS:
+        rpath = root / repo
+        if not rpath.is_dir():
+            continue
+        rscope = f"repo:{repo}"
+        for sub in (".agents", ".agent", ".claude", ".cursor"):
+            _add_root(rscope, rpath / sub, False)
+        for rname in (".cursorrules", "AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md", "AI_REQUIREMENTS.md"):
+            rf = rpath / rname
+            if rf.is_file():
+                standalone_rule_files.append((rscope, rname, rf))
+
+    for sub in (".agents", ".agent", ".claude", ".cursor"):
+        _add_root("workspace", root / sub, False)
+    for rname in (".cursorrules", "AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md", "AI_REQUIREMENTS.md"):
+        rf = root / rname
+        if rf.is_file():
+            standalone_rule_files.append(("workspace", rname, rf))
+
+    # Deduplicate scan roots by realpath while preserving highest-priority scope
+    dedup_roots: dict[str, tuple[str, Path, bool]] = {}
+    for scope, sdir, is_gem in scan_roots:
+        rkey = os.path.realpath(sdir)
+        dedup_roots[rkey] = (scope, sdir, is_gem)
+
+    now = now_iso()
+    # name -> (disp_path, scope, desc, triggers, clean_body, sha, skill_dir, skill_realdir)
+    seen_skills: dict[str, tuple[str, str, str, str, str, str, Path, Path]] = {}
+    claimed_skill_realdirs: set[Path] = set()
+    walked_by_root: list[tuple[str, Path, bool, list[Path]]] = []
+
+    for scope, sdir, is_gem in dedup_roots.values():
+        files = _safe_walk_files(sdir, is_gemini=is_gem)
+        walked_by_root.append((scope, sdir, is_gem, files))
+        for fp in files:
+            if fp.name != "SKILL.md":
                 continue
             try:
-                disp_path = str(skill_md.relative_to(root))
-            except ValueError:
-                disp_path = f"~/{skill_md.relative_to(home)}" if skill_md.is_relative_to(home) else str(skill_md)
-            seen_skills[name] = (disp_path, scope, desc, triggers, clean_body, sha)
+                raw = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "\x00" in raw[:1024]:
+                continue
+            skill_dir = fp.parent
+            skill_real = Path(os.path.realpath(skill_dir))
+            claimed_skill_realdirs.add(skill_real)
 
+            name, desc, triggers, body = parse_skill_markdown(raw, skill_dir.name)
+            clean_body = scrub_secrets(body)
+            sha = hashlib.sha256(clean_body.encode("utf-8")).hexdigest()
+            if name in seen_skills and scope == "global" and seen_skills[name][1] != "global":
+                continue
+            disp_path = _format_display_path(fp, root, home)
+            seen_skills[name] = (disp_path, scope, desc, triggers, clean_body, sha, skill_dir, skill_real)
+
+    # Collect standalone rule/workflow/prompt/instruction files outside claimed skill subtrees
+    for scope, sdir, is_gem, files in walked_by_root:
+        for fp in files:
+            if fp.name == "SKILL.md":
+                continue
+            fp_real = Path(os.path.realpath(fp))
+            if any(sd == fp_real.parent or sd in fp_real.parents for sd in claimed_skill_realdirs):
+                continue
+            if not _is_rule_candidate(fp, is_gem):
+                continue
+            try:
+                rel_lbl = fp.relative_to(sdir).as_posix()
+            except ValueError:
+                rel_lbl = fp.name
+            standalone_rule_files.append((scope, f"{sdir.name}/{rel_lbl}", fp))
+
+    resources_total = 0
     with closing(open_db(root, "skills_rules.db")) as conn:
         seed_default_rules(conn)
-        for name, (spath, scope, desc, triggers, body, sha) in seen_skills.items():
+
+        for name, (spath, scope, desc, triggers, body, sha, skill_dir, _) in seen_skills.items():
             conn.execute(
                 """
                 INSERT INTO skills (name, source_path, scope, description, triggers, body_z, sha256, enabled, updated_at)
@@ -1074,41 +1417,100 @@ def scan_skills_and_rules(root: Path) -> dict[str, int]:
                     triggers=excluded.triggers,
                     body_z=excluded.body_z,
                     sha256=excluded.sha256,
+                    enabled=1,
                     updated_at=excluded.updated_at
                 """,
                 (name, spath, scope, desc, triggers, zcompress(body), sha, now),
             )
 
+            existing_res = {
+                r["rel_path"]: r["sha256"]
+                for r in conn.execute("SELECT rel_path, sha256 FROM skill_resources WHERE skill_name = ?", (name,)).fetchall()
+            }
+            active_res_paths: set[str] = set()
+            for rfp in _safe_walk_files(skill_dir, is_gemini=False):
+                if rfp.name == "SKILL.md":
+                    continue
+                if rfp.suffix.lower() not in SKILL_RESOURCE_TEXT_EXTS and rfp.name not in ("Dockerfile", "Containerfile", "Makefile", "LICENSE", "README", "requirements.txt"):
+                    continue
+                try:
+                    raw_res_bytes = rfp.read_bytes()
+                except OSError:
+                    continue
+                if b"\x00" in raw_res_bytes[:1024]:
+                    continue
+                rel_res = rfp.relative_to(skill_dir).as_posix()
+                clean_res = scrub_secrets(raw_res_bytes.decode("utf-8", errors="replace"))
+                res_sha = hashlib.sha256(clean_res.encode("utf-8")).hexdigest()
+                active_res_paths.add(rel_res)
+                if existing_res.get(rel_res) != res_sha:
+                    conn.execute(
+                        """
+                        INSERT INTO skill_resources (skill_name, rel_path, content_z, sha256, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(skill_name, rel_path) DO UPDATE SET
+                            content_z=excluded.content_z,
+                            sha256=excluded.sha256,
+                            updated_at=excluded.updated_at
+                        """,
+                        (name, rel_res, zcompress(clean_res), res_sha, now),
+                    )
+            for stale_rel in set(existing_res.keys()) - active_res_paths:
+                conn.execute("DELETE FROM skill_resources WHERE skill_name = ? AND rel_path = ?", (name, stale_rel))
+
+        # Remove stale skills no longer present in any scanned location
+        existing_skill_names = {r["name"] for r in conn.execute("SELECT name FROM skills").fetchall()}
+        for stale_skill in existing_skill_names - set(seen_skills.keys()):
+            conn.execute("DELETE FROM skills WHERE name = ?", (stale_skill,))
+            conn.execute("DELETE FROM skill_resources WHERE skill_name = ?", (stale_skill,))
+
         rules_scanned = 0
-        for scope, label, rf in rule_files:
+        for scope, label, rf in standalone_rule_files:
             try:
-                rtext = scrub_secrets(rf.read_text(encoding="utf-8", errors="replace"))
+                raw_rule = rf.read_bytes()
             except OSError:
                 continue
+            if b"\x00" in raw_rule[:1024]:
+                continue
+            rtext = scrub_secrets(raw_rule.decode("utf-8", errors="replace"))
             if not rtext.strip():
                 continue
-            rkey = f"rule.file.{scope.replace(':', '_')}.{label}"
+            if rtext.strip().startswith("# TYYOJ Agent Session Bootstrap") and rf.name == "AI_REQUIREMENTS.md":
+                continue
+            clean_label = re.sub(r"[^A-Za-z0-9_.-]+", "_", label).strip("_")
+            rkey = f"rule.file.{scope.replace(':', '_')}.{clean_label}"[:180]
+            cat = _classify_rule_category(label)
+            prio = 75 if scope != "global" else 65
             summary = next((ln.strip("#* ").strip() for ln in rtext.splitlines() if ln.strip()), label)[:200]
+            disp_src = _format_display_path(rf, root, home)
             conn.execute(
                 """
                 INSERT INTO rules (rule_key, category, priority, summary, body_z, source, enabled, updated_at)
-                VALUES (?, 'workspace-rules', 75, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
                 ON CONFLICT(rule_key) DO UPDATE SET
+                    category=excluded.category,
+                    priority=excluded.priority,
                     summary=excluded.summary,
                     body_z=excluded.body_z,
                     source=excluded.source,
                     updated_at=excluded.updated_at
                 """,
-                (rkey, summary, zcompress(rtext), f"{scope}:{label}", now),
+                (rkey, cat, prio, summary, zcompress(rtext), disp_src, now),
             )
             rules_scanned += 1
 
         sync_skills_rules_fts(conn)
         conn.commit()
         total_skills = conn.execute("SELECT COUNT(*) FROM skills WHERE enabled = 1").fetchone()[0]
+        resources_total = conn.execute("SELECT COUNT(*) FROM skill_resources").fetchone()[0]
         total_rules = conn.execute("SELECT COUNT(*) FROM rules WHERE enabled = 1").fetchone()[0]
 
-    return {"skills_total": total_skills, "rules_total": total_rules, "external_rule_files": rules_scanned}
+    return {
+        "skills_total": total_skills,
+        "skill_resources_total": resources_total,
+        "rules_total": total_rules,
+        "external_rule_files": rules_scanned,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1328,8 +1730,9 @@ def cmd_boot(root: Path, task: str, max_lines: int) -> None:
                 """
                 SELECT s.repo, s.rel_path, s.kind, s.name, s.start_line, s.end_line
                 FROM symbols_fts f
-                JOIN symbols s ON s.rowid = f.rowid
+                JOIN symbols s ON s.id = f.rowid
                 WHERE symbols_fts MATCH ?
+                ORDER BY f.rank
                 LIMIT 5
                 """,
                 (expr,),
@@ -1460,10 +1863,11 @@ def cmd_query(root: Path, terms: str, repo: str | None, kind: str | None, limit:
             clauses.append("s.kind = ?")
             params.append(kind)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order_sql = "ORDER BY f.rank" if expr else ""
         sql = (
             "SELECT s.repo, s.rel_path, s.kind, s.name, s.start_line, s.end_line, s.signature "
-            "FROM symbols_fts f JOIN symbols s ON s.rowid = f.rowid "
-            f"{where_sql} LIMIT ?"
+            "FROM symbols_fts f JOIN symbols s ON s.id = f.rowid "
+            f"{where_sql} {order_sql} LIMIT ?"
         )
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
@@ -1476,31 +1880,51 @@ def cmd_query(root: Path, terms: str, repo: str | None, kind: str | None, limit:
             print(f"{r['repo']}/{r['rel_path']}:{r['start_line']}-{r['end_line']} [{r['kind']} {r['name']}] {r['signature']}")
 
 
-def cmd_skills(root: Path, match_kw: str, limit: int) -> None:
+def cmd_skills(root: Path, match_kw: str, limit: int | None = None, list_all: bool = False) -> None:
+    eff_limit = limit if limit is not None else (10000 if list_all else 5)
     with closing(open_db(root, "skills_rules.db")) as conn:
-        expr = fts_query_expr(match_kw)
+        expr = fts_query_expr(match_kw) if (match_kw and not list_all) else ""
         if expr:
             rows = conn.execute(
                 """
-                SELECT s.name, s.scope, s.description, s.triggers
+                SELECT s.name, s.scope, s.description, s.triggers,
+                       (SELECT COUNT(*) FROM skill_resources r WHERE r.skill_name = s.name) AS res_cnt
                 FROM skills_rules_fts f
                 JOIN skills s ON s.name = f.item_key
                 WHERE f.entry_type = 'skill' AND skills_rules_fts MATCH ?
                 ORDER BY rank
                 LIMIT ?
                 """,
-                (expr, limit),
+                (expr, eff_limit),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT name, scope, description, triggers FROM skills WHERE enabled = 1 ORDER BY name LIMIT ?",
-                (limit,),
+                """
+                SELECT s.name, s.scope, s.description, s.triggers,
+                       (SELECT COUNT(*) FROM skill_resources r WHERE r.skill_name = s.name) AS res_cnt
+                FROM skills s
+                WHERE s.enabled = 1
+                ORDER BY s.name
+                LIMIT ?
+                """,
+                (eff_limit,),
             ).fetchall()
         for r in rows:
-            print(f"- {r['name']} [{r['scope']}]: {r['description']}\n  triggers: {r['triggers']}")
+            res_tag = f" ({r['res_cnt']} resources)" if r["res_cnt"] else ""
+            if list_all:
+                print(f"- {r['name']} [{r['scope']}{res_tag}]: {r['description'][:120]}")
+            else:
+                print(f"- {r['name']} [{r['scope']}{res_tag}]: {r['description']}\n  triggers: {r['triggers']}")
+        if list_all:
+            rules_rows = conn.execute(
+                "SELECT rule_key, category, source, summary FROM rules WHERE enabled = 1 ORDER BY priority DESC, rule_key ASC"
+            ).fetchall()
+            print(f"\n=== Rules ({len(rules_rows)}) ===")
+            for rr in rules_rows:
+                print(f"- {rr['rule_key']} [{rr['category']} @ {rr['source']}]: {rr['summary'][:120]}")
 
 
-def cmd_skill_read(root: Path, name: str) -> int:
+def cmd_skill_read(root: Path, name: str, with_resources: bool = False) -> int:
     with closing(open_db(root, "skills_rules.db")) as conn:
         row = conn.execute("SELECT name, scope, source_path, body_z FROM skills WHERE name = ?", (name,)).fetchone()
         if not row:
@@ -1508,6 +1932,16 @@ def cmd_skill_read(root: Path, name: str) -> int:
             return 1
         print(f"# Skill: {row['name']} ({row['scope']}: {row['source_path']})\n")
         print(zdecompress(row["body_z"]))
+        res_rows = conn.execute(
+            "SELECT rel_path, content_z FROM skill_resources WHERE skill_name = ? ORDER BY rel_path",
+            (name,),
+        ).fetchall()
+        if with_resources and res_rows:
+            for r in res_rows:
+                print(f"\n---\n## Resource: {r['rel_path']}\n")
+                print(zdecompress(r["content_z"]))
+        elif res_rows:
+            print(f"\n[skill_resources: {len(res_rows)} supplementary files stored — pass --with-resources to view]")
         return 0
 
 
@@ -1675,7 +2109,8 @@ def build_parser() -> argparse.ArgumentParser:
     s_mig = sub.add_parser("migrate-ai-files", help="Import AI_REQUIREMENTS.md, TODO.md, GITHUB_AUDIT_REPORT.md into SQLite")
     s_mig.set_defaults(_fn="migrate")
 
-    s_scan = sub.add_parser("scan-skills", help="Scan workspace and home agent skills & rules into skills_rules.db")
+    s_scan = sub.add_parser("scan-skills", help="Recursively scan workspace and home agent skills, resources & rules into skills_rules.db")
+    s_scan.add_argument("--extra-skill-dir", action="append", default=[], help="Additional skill/rule directory to scan recursively")
     s_scan.set_defaults(_fn="scan")
 
     s_reb = sub.add_parser("rebuild", help="Incrementally rebuild code_index.db across all 9 repos")
@@ -1694,13 +2129,15 @@ def build_parser() -> argparse.ArgumentParser:
     s_q.add_argument("--limit", type=int, default=15)
     s_q.set_defaults(_fn="query")
 
-    s_sk = sub.add_parser("skills", help="Search matched skills in skills_rules.db")
+    s_sk = sub.add_parser("skills", help="Search or list installed skills & rules in skills_rules.db")
     s_sk.add_argument("--match", default="")
-    s_sk.add_argument("--limit", type=int, default=5)
+    s_sk.add_argument("--list", action="store_true", dest="list_all", help="List all ingested skills & rules")
+    s_sk.add_argument("--limit", type=int, default=None)
     s_sk.set_defaults(_fn="skills")
 
     s_sr = sub.add_parser("skill-read", help="Read decompressed body of a single skill")
     s_sr.add_argument("name")
+    s_sr.add_argument("--with-resources", action="store_true", help="Include decompressed supplementary files from skill_resources")
     s_sr.set_defaults(_fn="skill_read")
 
     s_ing = sub.add_parser("ingest-log", help="Ingest command output from --log-file or stdin into exec_logs.db")
@@ -1780,16 +2217,16 @@ def main() -> int:
         )
         return 0
     if args._fn == "scan":
-        res = scan_skills_and_rules(root)
+        res = scan_skills_and_rules(root, extra_skill_dirs=args.extra_skill_dir)
         print(
-            f"[ok] Scanned skills={res['skills_total']} rules={res['rules_total']} "
-            f"workspace_rule_files={res['external_rule_files']}"
+            f"[ok] Scanned skills={res['skills_total']} skill_resources={res['skill_resources_total']} "
+            f"rules={res['rules_total']} external_rule_files={res['external_rule_files']}"
         )
         return 0
     if args._fn == "rebuild":
         res = rebuild_code_index(root, full=args.full)
         print(
-            f"[ok] Code index: repos={res['repos']} indexed={res['files_indexed']} "
+            f"[ok] Code index: repos={res['repos']} total={res['files_total']} indexed={res['files_indexed']} "
             f"skipped_unchanged={res['files_skipped']} removed={res['removed']} symbols={res['symbols']}"
         )
         return 0
@@ -1800,10 +2237,10 @@ def main() -> int:
         cmd_query(root, args.terms, args.repo, args.kind, args.limit)
         return 0
     if args._fn == "skills":
-        cmd_skills(root, args.match, args.limit)
+        cmd_skills(root, args.match, args.limit, list_all=args.list_all)
         return 0
     if args._fn == "skill_read":
-        return cmd_skill_read(root, args.name)
+        return cmd_skill_read(root, args.name, with_resources=args.with_resources)
     if args._fn == "ingest_log":
         raw_out = (
             Path(args.log_file).read_text(encoding="utf-8", errors="replace")

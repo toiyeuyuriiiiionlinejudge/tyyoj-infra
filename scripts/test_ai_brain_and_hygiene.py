@@ -111,10 +111,41 @@ def check_isolated_ai_brain_and_runner() -> None:
         )
         (troot / "GITHUB_AUDIT_REPORT.md").write_text("# Audit\nAll clean.\n" * 20, encoding="utf-8")
 
-        base_cmd = [sys.executable, "-W", "error::SyntaxWarning", "-W", "error::DeprecationWarning", str(AI_BRAIN), "--root", str(troot)]
-        run_cli([*base_cmd, "migrate-ai-files"])
-        run_cli([*base_cmd, "scan-skills"])
-        run_cli([*base_cmd, "rebuild"])
+        # Synthetic extra skill tree with supplementary resource + standalone rule
+        extra_dir = Path(tempfile.mkdtemp(prefix="tyyoj_extra_skills_"))
+        try:
+            nested_skill = extra_dir / "skills" / "deep-test-skill"
+            (nested_skill / "references").mkdir(parents=True, exist_ok=True)
+            (nested_skill / "SKILL.md").write_text(
+                "---\nname: deep-test-skill\ndescription: Isolated deep scan test skill\n---\nMain skill instructions.",
+                encoding="utf-8",
+            )
+            (nested_skill / "references" / "patterns.md").write_text(
+                "# Reference Patterns\nNever hardcode secrets.",
+                encoding="utf-8",
+            )
+            (extra_dir / "rules").mkdir(parents=True, exist_ok=True)
+            (extra_dir / "rules" / "deep-rule.md").write_text(
+                "# Deep Test Rule\nEnforce clean modular architecture.",
+                encoding="utf-8",
+            )
+
+            base_cmd = [sys.executable, "-W", "error::SyntaxWarning", "-W", "error::DeprecationWarning", str(AI_BRAIN), "--root", str(troot)]
+            run_cli([*base_cmd, "migrate-ai-files"])
+            run_cli([*base_cmd, "scan-skills", "--extra-skill-dir", str(extra_dir)])
+            run_cli([*base_cmd, "rebuild", "--full"])
+            # Run a second full rebuild so AUTOINCREMENT symbol IDs shift past count and verify FTS rowid join stays exact
+            run_cli([*base_cmd, "rebuild", "--full"])
+
+            list_out = run_cli([*base_cmd, "skills", "--list"]).stdout
+            if "deep-test-skill" not in list_out or "deep-rule.md" not in list_out:
+                fail(f"Expected deep-test-skill and deep-rule.md in skills --list:\n{list_out[:600]}")
+
+            sr_out = run_cli([*base_cmd, "skill-read", "deep-test-skill", "--with-resources"]).stdout
+            if "Main skill instructions." not in sr_out or "Never hardcode secrets." not in sr_out:
+                fail(f"Expected SKILL.md + references/patterns.md in skill-read --with-resources:\n{sr_out}")
+        finally:
+            shutil.rmtree(extra_dir, ignore_errors=True)
 
         mdir = troot / ".ai_memory"
         if stat.S_IMODE(mdir.stat().st_mode) != 0o700:
