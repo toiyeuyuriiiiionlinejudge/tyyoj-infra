@@ -832,10 +832,23 @@ async function main() {
         url: `${BASE_URL}/admin?tab=judges`,
         wait: 'complete',
       });
-      await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 500))`);
       const judgePickerOk = await bidi.evalJs(
         ctx,
-        `Boolean(document.querySelector('select[id^="judge-container-select-"]'))`
+        `new Promise((resolve) => {
+          const deadline = Date.now() + 6000;
+          const check = () => {
+            if (document.querySelector('select[id^="judge-container-select-"]')) {
+              resolve(true);
+              return;
+            }
+            if (Date.now() >= deadline) {
+              resolve(false);
+              return;
+            }
+            setTimeout(check, 150);
+          };
+          check();
+        })`
       );
       assert.equal(judgePickerOk, true, 'Expected container picker <select> inside /admin?tab=judges');
       console.log('  [PASS] Admin Logs expanded detail non-overflow (1024px & 1280px) & Judge Container Picker verified in Chromium.');

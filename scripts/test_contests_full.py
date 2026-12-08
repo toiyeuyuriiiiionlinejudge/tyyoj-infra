@@ -149,16 +149,44 @@ def main():
         expected_status=200,
     )
     http_json(f"/contest/{private_key}", token=u1_token, expected_status=403)
+    http_json(f"/contest/{private_key}/export-statements", token=u1_token, expected_status=403)
+    http_json(f"/contest/{private_key}/export-statements", expected_status=403)
+    priv_export = http_json(f"/contest/{private_key}/export-statements", token=admin_token, expected_status=200)
+    assert priv_export["contest"]["key"] == private_key
     http_json("/admin/contests", method="POST", data={"key": "x", "name": "x"}, token=u1_token, expected_status=403)
     http_json(f"/admin/contests/{contest_key}", method="PUT", data={"name": "hack"}, token=u1_token, expected_status=403)
     http_json(f"/admin/contests/{contest_key}", method="DELETE", token=u1_token, expected_status=403)
-    print_pass("Verified private contest returns 403 and regular users cannot mutate contests")
+    print_pass("Verified private contest & statement export RBAC (403 for guests/regulars, 200 for admins)")
 
-    # 5. Access-code gate before/after registration on GET /contest/:key
+    # 5. Access-code & pre-start gates on GET /contest/:key & /export-statements
     pre_detail = http_json(f"/contest/{contest_key}", token=u1_token, expected_status=200)["data"]
     assert pre_detail["requires_access_code_unlock"] is True
     assert pre_detail["problems"] == []
     assert "access_code" not in pre_detail  # raw secret never leaked
+    http_json(f"/contest/{contest_key}/export-statements", token=u1_token, expected_status=403)
+
+    future_export_key = f"ctfut_{suffix}"
+    http_json(
+        "/admin/contests",
+        method="POST",
+        data={
+            "key": future_export_key,
+            "name": "Upcoming Export Lock Contest",
+            "start_time": (now + timedelta(hours=2)).isoformat(),
+            "end_time": (now + timedelta(hours=5)).isoformat(),
+            "is_public": True,
+            "problems": [{"code": prob_code, "order_index": 1, "label": "A", "points": 100}],
+        },
+        token=admin_token,
+        expected_status=200,
+    )
+    http_json(f"/contest/{future_export_key}/export-statements", token=u1_token, expected_status=403)
+    http_json(f"/contest/{future_export_key}/export-statements", expected_status=403)
+    fut_admin_pkt = http_json(f"/contest/{future_export_key}/export-statements", token=admin_token, expected_status=200)
+    assert fut_admin_pkt["contest"]["key"] == future_export_key
+    assert len(fut_admin_pkt["problems"]) == 1 and "editorial" not in fut_admin_pkt["problems"][0]
+    http_json(f"/admin/contests/{future_export_key}?hard=true", method="DELETE", token=admin_token, expected_status=200)
+    print_pass("Verified export-statements returns 403 before start_time for regulars/guests and 200 for organizers")
 
     http_json(
         f"/contest/{contest_key}/register",
@@ -185,7 +213,15 @@ def main():
     detail = http_json(f"/contest/{contest_key}", token=u1_token, expected_status=200)["data"]
     assert len(detail["problems"]) == 1 and detail["problems"][0]["code"] == prob_code
     assert len(detail["announcements"]) >= 1
-    print_pass("Verified access_code gate unlocks contest problems and announcements upon valid registration")
+    export_pkt = http_json(f"/contest/{contest_key}/export-statements?lang=vi", token=u1_token, expected_status=200)
+    assert export_pkt["contest"]["key"] == contest_key
+    assert export_pkt["contest"]["duration_minutes"] > 0
+    assert len(export_pkt["problems"]) == 1
+    exp_p = export_pkt["problems"][0]
+    assert exp_p["label"] == "A" and exp_p["code"] == prob_code
+    assert exp_p["input_file"] == "stdin" and exp_p["output_file"] == "stdout"
+    assert "statement" in exp_p and "editorial" not in exp_p
+    print_pass("Verified access_code gate unlocks contest problems, announcements & clean export-statements packet")
 
     # 6. Verify max_submissions=2 enforcement on POST /api/v2/submissions
     ac_cpp = "#include <iostream>\nusing namespace std;\nint main(){long long a,b;if(cin>>a>>b)cout<<a+b<<endl;return 0;}\n"
@@ -325,10 +361,30 @@ def main():
         if f.endswith(".js")
     ]
     bundle_blob = "".join(open(p, "r", encoding="utf-8", errors="ignore").read() for p in js_files)
-    for token_str in ["Contest Announcements", "Recover deleted contests", "Make All Problems Public"]:
+    for token_str in [
+        "Contest Announcements",
+        "Recover deleted contests",
+        "Make All Problems Public",
+        "Export Contest PDF",
+        "Export PDF",
+        "olymp-sample-table",
+        "exam-cover-block",
+        "exam-overview-table",
+        "total-pages-slot",
+    ]:
         if token_str not in bundle_blob:
             print_fail(f"Frontend build missing expected contest UI string: '{token_str}'")
-    print_pass("Frontend production bundle includes Contest Hub, Detail View & Admin Contest Manager")
+    for util_name in ["olympiadPrintTemplate.ts", "olympiadPdfExporter.ts"]:
+        util_path = os.path.join(root_dir, "tyyoj-frontend/src/utils", util_name)
+        with open(util_path, "r", encoding="utf-8") as uf:
+            for lineno, line in enumerate(uf, 1):
+                stripped = line.lstrip()
+                if stripped.startswith(("*", "//", "/*")):
+                    continue
+                lower = line.lower()
+                if "<script" in lower:
+                    print_fail(f"Inline script tag forbidden in {util_name}:{lineno} (CSP script-src 'self')")
+    print_pass("Frontend production bundle includes Contest Hub, Detail View, Admin Contest Manager & Olympiad PDF Exporter")
     print("\nALL FULL CONTEST SUBSYSTEM CHECKS PASSED!")
 
 
