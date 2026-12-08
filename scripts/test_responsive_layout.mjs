@@ -1475,6 +1475,95 @@ async function main() {
     }
     console.log('  [PASS] /admin?tab=audit_logs panel & portaled Diff/Revert modals verified unoccluded in headless browser.');
 
+    // 8. Problem Progress Rightmost Column (Authenticated vs Guest) on /problems and /contest/tyyoj-round-1
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/problems`,
+      wait: 'complete',
+    });
+    const authProblemsCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="problems-progress-sort-btn"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        const sortBtn = document.querySelector('[data-testid="problems-progress-sort-btn"]');
+        const th = sortBtn ? sortBtn.closest('th') : null;
+        const isRightmostCol = Boolean(th && th.parentElement && th === th.parentElement.lastElementChild);
+        const filterIds = ['all', 'untried', 'partial', 'solved'].filter((id) =>
+          Boolean(document.querySelector('[data-testid="problems-progress-filter-' + id + '"]'))
+        );
+        const cells = Array.from(document.querySelectorAll('[data-testid^="problem-progress-"]'));
+        if (sortBtn) sortBtn.click();
+        await new Promise((r) => setTimeout(r, 400));
+        const ariaSortAfterClick = th ? th.getAttribute('aria-sort') : null;
+        return {
+          hasSortBtn: Boolean(sortBtn),
+          isRightmostCol,
+          filterCount: filterIds.length,
+          cellCount: cells.length,
+          ariaSortAfterClick,
+        };
+      })()`
+    );
+    assert.equal(authProblemsCheck.hasSortBtn, true, 'Expected [data-testid="problems-progress-sort-btn"] on /problems when logged in');
+    assert.equal(authProblemsCheck.isRightmostCol, true, 'Expected Progress column to be the rightmost table column on /problems');
+    assert.equal(authProblemsCheck.filterCount, 4, 'Expected all 4 quick status filter pills (all/untried/partial/solved) on /problems');
+    assert.ok(authProblemsCheck.cellCount > 0, 'Expected at least 1 ProblemProgressCell rendered on /problems');
+    assert.equal(authProblemsCheck.ariaSortAfterClick, 'descending', 'Clicking progress header once must sort descending');
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/contest/tyyoj-round-1`,
+      wait: 'complete',
+    });
+    const authContestCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="contest-progress-sort-btn"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        const sortBtn = document.querySelector('[data-testid="contest-progress-sort-btn"]');
+        const th = sortBtn ? sortBtn.closest('th') : null;
+        return {
+          hasSortBtn: Boolean(sortBtn),
+          isRightmostCol: Boolean(th && th.parentElement && th === th.parentElement.lastElementChild),
+        };
+      })()`
+    );
+    if (authContestCheck.hasSortBtn) {
+      assert.equal(authContestCheck.isRightmostCol, true, 'Expected Progress column rightmost on /contest/:key');
+    }
+
+    // Verify Guest omits Progress column & filter bar completely on /problems
+    await bidi.evalJs(ctx, `(() => { localStorage.removeItem('tyyoj_token'); return true; })()`);
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/problems`,
+      wait: 'complete',
+    });
+    const guestProblemsCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('table tbody tr')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        await new Promise((r) => setTimeout(r, 300));
+        return {
+          hasSortBtn: Boolean(document.querySelector('[data-testid="problems-progress-sort-btn"]')),
+          hasFilters: Boolean(document.querySelector('[data-testid^="problems-progress-filter-"]')),
+          hasProgressCells: Boolean(document.querySelector('[data-testid^="problem-progress-"]')),
+        };
+      })()`
+    );
+    assert.equal(guestProblemsCheck.hasSortBtn, false, 'Guest must NOT render Progress column header on /problems');
+    assert.equal(guestProblemsCheck.hasFilters, false, 'Guest must NOT render quick progress filters on /problems');
+    assert.equal(guestProblemsCheck.hasProgressCells, false, 'Guest must NOT render ProblemProgressCell on /problems');
+    console.log('  [PASS] Rightmost Progress column, 4 filter pills, sort header, and guest hiding verified in headless Chromium.');
+
     assert.equal(
       bidi.consoleErrors.length,
       0,
