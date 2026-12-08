@@ -87,7 +87,7 @@ flush_rate_limits() {
 }
 
 run_isolated_suites() {
-    echo "=== RUNNING ALL 38 ISOLATED E2E VERIFICATION SUITES (ENV=${TYYOJ_ENV}, URL=${TYYOJ_BASE_URL}) ==="
+    echo "=== RUNNING ALL 39 ISOLATED E2E VERIFICATION SUITES (ENV=${TYYOJ_ENV}, URL=${TYYOJ_BASE_URL}) ==="
 
     run_suite "5. Auth, Tokens, RBAC" python3 "$SCRIPT_DIR/test_auth_and_2fa.py"
     run_suite "6. Route Security & Privilege Guards" python3 "$SCRIPT_DIR/test_route_security.py"
@@ -127,12 +127,13 @@ run_isolated_suites() {
     run_suite "40. Custom Checker, Unrated & Sub Hash" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_custom_checker_unrated_last_code_and_sub_hash.py"
     run_suite "41. Pretest Judging & System Testing" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_pretest_and_system_test.py"
     run_suite "42. Judge Auto-Start & Circuit Breaker" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_judge_autostart_circuit_breaker.py"
+    run_suite "43. Problem Edit RBAC, Audit Log & Safe Revert" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_admin_audit_and_revert.py"
 }
 
 if [ "$ISOLATED_MODE" -eq 1 ]; then
     run_isolated_suites
     echo "=========================================================="
-    echo "  ALL 38 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
+    echo "  ALL 39 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
     echo "=========================================================="
     exit 0
 fi
@@ -274,12 +275,12 @@ run_compact_step "4. Sandbox Isolation" "$SCRIPT_DIR/test_sandbox_isolation.sh"
 run_compact_step "Build release tyyoj-judge" bash -c 'cd "$1" && cargo build --release --quiet' _ "$PROJECT_DIR/tyyoj-judge"
 run_compact_step "Build release tyyoj-backend" bash -c 'cd "$1" && cargo build --release --quiet' _ "$PROJECT_DIR/tyyoj-backend"
 
-# Execute Suites 5-42 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
+# Execute Suites 5-43 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
 "$SCRIPT_DIR/run_isolated_tests.sh" "$0" --isolated-suites
 
-# 43. Consolidated SQLx Schema & Re-Baseline Migrations
-run_compact_step "43. Consolidated SQLx Migrations" "$SCRIPT_DIR/test_db_consolidated_migrations.sh"
+# 44. Consolidated SQLx Schema & Re-Baseline Migrations
+run_compact_step "44. Consolidated SQLx Migrations" "$SCRIPT_DIR/test_db_consolidated_migrations.sh"
 
 echo "=========================================================="
-echo "  ALL 43 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "
+echo "  ALL 44 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "
 echo "=========================================================="

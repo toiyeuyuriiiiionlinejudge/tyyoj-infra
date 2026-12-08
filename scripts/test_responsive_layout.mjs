@@ -1386,6 +1386,95 @@ async function main() {
       }).catch(() => {});
     }
 
+    // 7. Live DOM audit for Problem Edit button shortcut + Portaled Audit Log Detail & Revert Preview Modals
+    await bidi.send('browsingContext.setViewport', { context: ctx, viewport: { width: 1280, height: 800 } });
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/problem/aplusb`,
+      wait: 'complete',
+    });
+    await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 700))`);
+    const editBtnCheck = await bidi.evalJs(
+      ctx,
+      `(() => {
+        const editBtn = document.querySelector('[data-testid="problem-edit-btn"]');
+        const header = document.querySelector('header');
+        if (!editBtn) return { found: false };
+        const er = editBtn.getBoundingClientRect();
+        const hr = header ? header.getBoundingClientRect() : null;
+        const cx = Math.floor(er.left + er.width / 2);
+        const cy = Math.floor(er.top + er.height / 2);
+        const topEl = document.elementFromPoint(cx, cy);
+        const siblings = editBtn.parentElement ? Array.from(editBtn.parentElement.querySelectorAll('a, button')).map((el) => el.textContent.trim()) : [];
+        return {
+          found: true,
+          href: editBtn.getAttribute('href') || '',
+          occludedByHeader: Boolean(hr && er.top < hr.bottom - 1),
+          clickableTopMatch: Boolean(topEl && (topEl === editBtn || editBtn.contains(topEl))),
+          siblings,
+        };
+      })()`
+    );
+    assert.equal(editBtnCheck.found, true, 'Expected [data-testid="problem-edit-btn"] rendered for Owner on /problem/aplusb');
+    assert.equal(editBtnCheck.href, '/admin/problems/aplusb', `Unexpected Edit link href: ${editBtnCheck.href}`);
+    assert.equal(editBtnCheck.occludedByHeader, false, 'Problem Edit button is covered by fixed Navbar');
+    assert.equal(editBtnCheck.clickableTopMatch, true, 'Problem Edit button is occluded in elementFromPoint hit test');
+    console.log('  [PASS] Problem Edit shortcut button rendered unoccluded next to Testcases in Chromium.');
+
+    // Audit Logs Tab + Portaled Detail Diff Modal + Portaled Revert Preview Modal
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/admin?tab=audit_logs`,
+      wait: 'complete',
+    });
+    await bidi.evalJs(ctx, `new Promise((r) => setTimeout(r, 900))`);
+    const auditDomCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        const panel = document.querySelector('[data-testid="audit-logs-panel"]');
+        if (!panel) return { panelFound: false };
+        const inspectBtn = document.querySelector('[data-testid^="audit-inspect-"]');
+        if (!inspectBtn) return { panelFound: true, hasRows: false };
+        inspectBtn.click();
+        await new Promise((r) => setTimeout(r, 450));
+        const modal = document.querySelector('[data-testid="audit-detail-modal"]');
+        const mr = modal ? modal.getBoundingClientRect() : null;
+        const cx = mr ? Math.floor(mr.left + mr.width / 2) : 0;
+        const cy = mr ? Math.floor(mr.top + 32) : 0;
+        const topEl = modal ? document.elementFromPoint(cx, cy) : null;
+        const detailResult = {
+          panelFound: true,
+          hasRows: true,
+          detailModalFound: Boolean(modal),
+          detailInPortalRoot: Boolean(modal && modal.closest('[role="dialog"]')?.parentElement === document.body),
+          detailUnoccluded: Boolean(modal && topEl && (topEl === modal || modal.contains(topEl) || topEl.closest('[role="dialog"]'))),
+        };
+        const revertBtn = document.querySelector('[data-testid^="audit-revert-"]');
+        if (revertBtn) {
+          revertBtn.click();
+          await new Promise((r) => setTimeout(r, 450));
+          const revModal = document.querySelector('[data-testid="audit-revert-preview-modal"]');
+          const rmr = revModal ? revModal.getBoundingClientRect() : null;
+          const rTop = revModal && rmr ? document.elementFromPoint(Math.floor(rmr.left + rmr.width / 2), Math.floor(rmr.top + 32)) : null;
+          detailResult.revertPreviewFound = Boolean(revModal);
+          detailResult.revertInPortalRoot = Boolean(revModal && revModal.closest('[role="dialog"]')?.parentElement === document.body);
+          detailResult.revertUnoccluded = Boolean(revModal && rTop && (rTop === revModal || revModal.contains(rTop) || rTop.closest('[role="dialog"]')));
+        }
+        return detailResult;
+      })()`
+    );
+    assert.equal(auditDomCheck.panelFound, true, 'Expected [data-testid="audit-logs-panel"] rendered on /admin?tab=audit_logs');
+    assert.equal(auditDomCheck.hasRows, true, 'Expected at least 1 audit log row from prior E2E tests on /admin?tab=audit_logs');
+    assert.equal(auditDomCheck.detailModalFound, true, 'Expected portaled [data-testid="audit-detail-modal"] to open');
+    assert.equal(auditDomCheck.detailInPortalRoot, true, 'Expected audit detail dialog mounted directly on document.body via <Portal>');
+    assert.equal(auditDomCheck.detailUnoccluded, true, 'Audit detail dialog is occluded behind another surface');
+    if (auditDomCheck.revertPreviewFound !== undefined) {
+      assert.equal(auditDomCheck.revertPreviewFound, true, 'Expected portaled [data-testid="audit-revert-preview-modal"] to open');
+      assert.equal(auditDomCheck.revertInPortalRoot, true, 'Expected audit revert preview dialog mounted directly on document.body via <Portal>');
+      assert.equal(auditDomCheck.revertUnoccluded, true, 'Audit revert preview dialog is occluded behind another surface');
+    }
+    console.log('  [PASS] /admin?tab=audit_logs panel & portaled Diff/Revert modals verified unoccluded in headless browser.');
+
     assert.equal(
       bidi.consoleErrors.length,
       0,

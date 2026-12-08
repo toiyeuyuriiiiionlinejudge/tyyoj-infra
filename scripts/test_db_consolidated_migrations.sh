@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "15"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "16"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -198,6 +198,8 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 14 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=15 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 15 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=16 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 16 AND success = TRUE;")" "1"
     assert_eq "$label: profiles.rating default is 0" \
         "$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'rating';")" "0"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
@@ -295,6 +297,15 @@ verify_consolidated_schema_state() {
     done
     assert_eq "$label: idx_judge_judge_auto_start exists" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'judge_judge' AND indexname = 'idx_judge_judge_auto_start';")" "1"
+
+    for col in audit_id actor_user_id actor_username actor_role client_ip action entity_type entity_id entity_label summary before_snapshot after_snapshot changed_fields revertible reverted_from_audit_id metadata_json created_at; do
+        assert_eq "$label: admin_audit_logs.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'admin_audit_logs' AND column_name = '${col}';")" "1"
+    done
+    for idx in idx_admin_audit_logs_created_at idx_admin_audit_logs_entity idx_admin_audit_logs_actor idx_admin_audit_logs_action idx_admin_audit_logs_audit_id; do
+        assert_eq "$label: ${idx} exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'admin_audit_logs' AND indexname = '${idx}';")" "1"
+    done
 }
 
 echo "=========================================================="
@@ -525,6 +536,28 @@ assert_eq "Test F: judge_judge.last_crash_error_id restored" \
     "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'judge_judge' AND column_name = 'last_crash_error_id';")" "1"
 assert_eq "Test F: idx_judge_judge_auto_start restored" \
     "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'judge_judge' AND indexname = 'idx_judge_judge_auto_start';")" "1"
+
+# ------------------------------------------------------------------------------
+# Test G: Migration 016 immutable admin_audit_logs table & indexes
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test G] Migration 016 admin_audit_logs idempotent restoration..."
+psql "$FRESH_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM _sqlx_migrations WHERE version = 16;
+DROP TABLE IF EXISTS admin_audit_logs CASCADE;
+SQL
+
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$FRESH_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+assert_eq "Test G: admin_audit_logs table restored" \
+    "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'admin_audit_logs';")" "1"
+for idx in idx_admin_audit_logs_created_at idx_admin_audit_logs_entity idx_admin_audit_logs_actor idx_admin_audit_logs_action idx_admin_audit_logs_audit_id; do
+    assert_eq "Test G: ${idx} restored" \
+        "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'admin_audit_logs' AND indexname = '${idx}';")" "1"
+done
 
 echo ""
 echo "ALL CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS PASSED!"
