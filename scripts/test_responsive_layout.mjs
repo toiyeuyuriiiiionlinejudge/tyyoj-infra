@@ -1424,6 +1424,48 @@ async function main() {
     // Audit Logs Tab + Portaled Detail Diff Modal + Portaled Revert Preview Modal
     await bidi.send('browsingContext.navigate', {
       context: ctx,
+      url: `${BASE_URL}/admin?tab=checkin`,
+      wait: 'complete',
+    });
+    const adminCheckinOk = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="admin-checkin-panel"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return {
+          found: Boolean(document.querySelector('[data-testid="admin-checkin-panel"]')),
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })()`
+    );
+    assert.equal(adminCheckinOk.found, true, 'Expected [data-testid="admin-checkin-panel"] on /admin?tab=checkin');
+    assert.equal(adminCheckinOk.overflow, false, 'Expected zero horizontal overflow on /admin?tab=checkin');
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/admin?tab=pvp_system`,
+      wait: 'complete',
+    });
+    const adminPvpOk = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="admin-pvp-panel"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return {
+          found: Boolean(document.querySelector('[data-testid="admin-pvp-panel"]')),
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })()`
+    );
+    assert.equal(adminPvpOk.found, true, 'Expected [data-testid="admin-pvp-panel"] on /admin?tab=pvp_system');
+    assert.equal(adminPvpOk.overflow, false, 'Expected zero horizontal overflow on /admin?tab=pvp_system');
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
       url: `${BASE_URL}/admin?tab=audit_logs`,
       wait: 'complete',
     });
@@ -1537,7 +1579,7 @@ async function main() {
       assert.equal(authContestCheck.isRightmostCol, true, 'Expected Progress column rightmost on /contest/:key');
     }
 
-    // Verify Daily Check-In Card on / (authenticated & hides on claim) and /pvp Arena Hub layout
+    // Verify Daily Check-In Navbar Modal + Home Card hide-on-claim sync
     await bidi.send('browsingContext.navigate', {
       context: ctx,
       url: `${BASE_URL}/`,
@@ -1550,26 +1592,90 @@ async function main() {
           if (document.querySelector('[data-testid="daily-checkin-card"]') || i >= 12) break;
           await new Promise((r) => setTimeout(r, 150));
         }
+        const navBtn = document.querySelector('[data-testid="navbar-checkin-btn"]');
         const cardBefore = Boolean(document.querySelector('[data-testid="daily-checkin-card"]'));
-        const claimBtn = document.querySelector('[data-testid="daily-checkin-claim-btn"]');
+        let modalOpened = false;
         let cardAfter = cardBefore;
-        if (claimBtn) {
-          claimBtn.click();
-          for (let i = 0; i < 30; i++) {
-            await new Promise((r) => setTimeout(r, 150));
-            if (!document.querySelector('[data-testid="daily-checkin-card"]')) {
-              cardAfter = false;
+        let navBtnAfter = Boolean(navBtn);
+        if (navBtn) {
+          navBtn.click();
+          for (let i = 0; i < 20; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            if (document.querySelector('[data-testid="daily-checkin-modal"]')) {
+              modalOpened = true;
               break;
             }
           }
+          const modalClaim = document.querySelector('[data-testid="daily-checkin-modal-claim-btn"]');
+          if (modalClaim) {
+            modalClaim.click();
+            for (let i = 0; i < 30; i++) {
+              await new Promise((r) => setTimeout(r, 150));
+              if (!document.querySelector('[data-testid="navbar-checkin-btn"]')) {
+                navBtnAfter = false;
+                break;
+              }
+            }
+          }
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await new Promise((r) => setTimeout(r, 150));
+          cardAfter = Boolean(document.querySelector('[data-testid="daily-checkin-card"]'));
         }
-        return { cardBefore, hadClaimBtn: Boolean(claimBtn), cardAfter };
+        return { cardBefore, hadNavBtn: Boolean(navBtn), modalOpened, navBtnAfter, cardAfter };
       })()`
     );
     if (checkinFlow.cardBefore) {
-      assert.equal(checkinFlow.hadClaimBtn, true, 'Expected Check-In claim button inside card');
-      assert.equal(checkinFlow.cardAfter, false, 'Expected Daily Check-In card to disappear smoothly after claim');
+      assert.equal(checkinFlow.hadNavBtn, true, 'Expected Navbar Check-In button when unclaimed');
+      assert.equal(checkinFlow.modalOpened, true, 'Expected clicking Navbar Check-In button to open portaled modal');
+      assert.equal(checkinFlow.navBtnAfter, false, 'Expected Navbar Check-In badge to disappear after claim');
+      assert.equal(checkinFlow.cardAfter, false, 'Expected Home Daily Check-In card to sync & hide after modal claim');
     }
+
+    // Verify Unified Global Leaderboard (/rankings?tab=pvp & ?tab=streak) and Profile PvP/Streak Card
+    for (const rTab of ['pvp', 'streak']) {
+      await bidi.send('browsingContext.navigate', {
+        context: ctx,
+        url: `${BASE_URL}/rankings?tab=${rTab}`,
+        wait: 'complete',
+      });
+      const rCheck = await bidi.evalJs(
+        ctx,
+        `(async () => {
+          const sel = '[data-testid="rankings-table-${rTab}"]';
+          for (let i = 0; i < 30; i++) {
+            if (document.querySelector(sel)) break;
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return {
+            found: Boolean(document.querySelector(sel)),
+            overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          };
+        })()`
+      );
+      assert.equal(rCheck.found, true, `Expected unified rankings table for tab=${rTab}`);
+      assert.equal(rCheck.overflow, false, `Expected zero overflow on /rankings?tab=${rTab}`);
+    }
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/user/admin`,
+      wait: 'complete',
+    });
+    const profilePvpCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="profile-pvp-checkin-card"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return {
+          found: Boolean(document.querySelector('[data-testid="profile-pvp-checkin-card"]')),
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })()`
+    );
+    assert.equal(profilePvpCheck.found, true, 'Expected PvP & Daily Check-In summary card on /user/admin');
+    assert.equal(profilePvpCheck.overflow, false, 'Expected zero horizontal overflow on /user/admin');
 
     await bidi.send('browsingContext.navigate', {
       context: ctx,

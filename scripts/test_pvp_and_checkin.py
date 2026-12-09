@@ -155,22 +155,43 @@ def get_uid(username: str) -> int:
     return int(_psql(f"SELECT id FROM users WHERE username = '{username}';"))
 
 
-def start_pair_match(u1_tok: str, u2_tok: str) -> str:
-    """Ensure both users are queued and return their active match UUID."""
+def start_pair_ready_check(u1_tok: str, u2_tok: str) -> str:
+    """Queue two users and return their pending Ready-Check UUID."""
     _ = http_json("/pvp/queue/join", method="POST", data={"mode": "1v1"}, token=u1_tok, expected_status=200)
     r2 = http_json("/pvp/queue/join", method="POST", data={"mode": "1v1"}, token=u2_tok, expected_status=200)
-    mid = r2.get("data", {}).get("match_id")
-    if mid:
-        return str(mid)
-    # Wait briefly if rating window needed expansion (though equal ratings match immediately)
+    rc_id = r2.get("data", {}).get("ready_check_id")
+    if rc_id:
+        return str(rc_id)
     deadline = time.time() + 10.0
     while time.time() < deadline:
-        act = http_json("/pvp/active", token=u1_tok, expected_status=200).get("data", {}).get("active_match")
-        if act and act.get("match_id"):
-            return str(act["match_id"])
-        time.sleep(0.35)
-    print_fail("Failed to pair u1 and u2 into a PvP match")
+        rc = http_json("/pvp/active", token=u1_tok, expected_status=200).get("data", {}).get("pending_ready_check")
+        if rc and rc.get("ready_check_id"):
+            return str(rc["ready_check_id"])
+        time.sleep(0.3)
+    print_fail("Failed to pair u1 and u2 into a PvP ready-check")
     return ""
+
+
+def start_pair_match(u1_tok: str, u2_tok: str) -> str:
+    """Ensure both users are queued, accept the 15s ready check, and return their active match UUID."""
+    rc_id = start_pair_ready_check(u1_tok, u2_tok)
+    res1 = http_json(
+        f"/pvp/ready-check/{rc_id}/respond",
+        method="POST",
+        data={"action": "accept"},
+        token=u1_tok,
+        expected_status=200,
+    )["data"]
+    assert res1["state"] in ("waiting_opponent", "matched"), f"Unexpected u1 accept state: {res1}"
+    res2 = http_json(
+        f"/pvp/ready-check/{rc_id}/respond",
+        method="POST",
+        data={"action": "accept"},
+        token=u2_tok,
+        expected_status=200,
+    )["data"]
+    assert res2["state"] == "matched" and res2.get("match_id"), f"Expected match promotion on 2nd accept: {res2}"
+    return str(res2["match_id"])
 
 
 def main() -> None:
@@ -189,6 +210,7 @@ def main() -> None:
     u3_tok = login(u3_name, pwd)
     u1_id = get_uid(u1_name)
     u2_id = get_uid(u2_name)
+    u3_id = get_uid(u3_name)
 
     p_solved = f"pvps_{suf}"
     p_fresh = f"pvpf_{suf}"
@@ -453,6 +475,121 @@ def main() -> None:
         )
         assert audit_cnt >= 1, "Missing revertible site_settings audit log entry for PvP settings update"
         print_pass("Test 7 passed: Surrender settlement, Admin PvP RBAC/validation (< stake), and audit logging")
+
+        # ------------------------------------------------------------------
+        # 8. 15s Ready-Check Decline, Linear Daily Dodge Penalty, Priority Requeue & Timeout
+        # ------------------------------------------------------------------
+        _psql(f"UPDATE users SET pvp_points = 80, pvp_ready_miss_count = 0, pvp_ready_miss_date = NULL, pvp_queue_ban_until = NULL WHERE id IN ({u1_id}, {u2_id}, {u3_id});")
+        rc1 = start_pair_ready_check(u1_tok, u2_tok)
+        dec1 = http_json(f"/pvp/ready-check/{rc1}/respond", method="POST", data={"action": "decline"}, token=u2_tok, expected_status=200)["data"]
+        assert dec1["penalty_secs"] == 15 and dec1["daily_miss_count"] == 1, f"Expected 15s penalty #1, got {dec1}"
+        assert dec1["opponent_requeued"] is True
+
+        # Decliner banned from queueing cleanly with 429 + structured fields
+        ban_res = http_json("/pvp/queue/join", method="POST", data={"mode": "1v1"}, token=u2_tok, expected_status=429)
+        assert ban_res.get("code") == "PVP_QUEUE_BANNED" and ban_res.get("remaining_secs", 0) > 0, f"Unexpected 429 ban response: {ban_res}"
+
+        # Innocent player u1 retained priority_boost >= 1 in queue
+        q_boost = int(_psql(f"SELECT priority_boost FROM pvp_queue_entries WHERE user_id = {u1_id};"))
+        assert q_boost >= 1, f"Expected priority_boost >= 1 for innocent opponent, got {q_boost}"
+
+        # Queue u3 -> u1 (priority_boost=1) immediately pairs with u3
+        j3 = http_json("/pvp/queue/join", method="POST", data={"mode": "1v1"}, token=u3_tok, expected_status=200)["data"]
+        assert j3["state"] == "ready_check" and j3.get("ready_check_id"), f"Expected priority pair for u1+u3, got {j3}"
+        # Cancel that ready-check cleanly by leaving via DB cleanup for next check
+        _psql(f"DELETE FROM pvp_ready_checks WHERE id = '{j3['ready_check_id']}'::uuid;")
+
+        # 2nd decline same day -> 30s penalty; 10000th decline -> 86400s cap; previous day resets to 15s
+        _psql(f"UPDATE users SET pvp_queue_ban_until = NULL WHERE id = {u2_id};")
+        rc2 = start_pair_ready_check(u1_tok, u2_tok)
+        dec2 = http_json(f"/pvp/ready-check/{rc2}/respond", method="POST", data={"action": "decline"}, token=u2_tok, expected_status=200)["data"]
+        assert dec2["penalty_secs"] == 30 and dec2["daily_miss_count"] == 2, f"Expected 30s penalty #2, got {dec2}"
+
+        # Simulate day rollover on u2 -> resets count back to 1 (15s)
+        _psql(f"UPDATE users SET pvp_queue_ban_until = NULL, pvp_ready_miss_date = pvp_ready_miss_date - 1 WHERE id = {u2_id};")
+        rc_roll = start_pair_ready_check(u1_tok, u2_tok)
+        dec_roll = http_json(f"/pvp/ready-check/{rc_roll}/respond", method="POST", data={"action": "decline"}, token=u2_tok, expected_status=200)["data"]
+        assert dec_roll["penalty_secs"] == 15 and dec_roll["daily_miss_count"] == 1, f"Expected daily reset to 15s/#1, got {dec_roll}"
+
+        # Simulate cap: high miss count today -> clamped at 86400s
+        _psql(f"UPDATE users SET pvp_queue_ban_until = NULL, pvp_ready_miss_count = 9999 WHERE id = {u2_id};")
+        rc_cap = start_pair_ready_check(u1_tok, u2_tok)
+        dec_cap = http_json(f"/pvp/ready-check/{rc_cap}/respond", method="POST", data={"action": "decline"}, token=u2_tok, expected_status=200)["data"]
+        assert dec_cap["penalty_secs"] == 86400, f"Expected 86400s cap, got {dec_cap}"
+
+        # Single ready-check timeout: u1 accepts, u2 times out -> u2 penalized, u1 priority-requeued
+        _psql(f"DELETE FROM pvp_queue_entries; UPDATE users SET pvp_ready_miss_count = 0, pvp_ready_miss_date = NULL, pvp_queue_ban_until = NULL WHERE id IN ({u1_id}, {u2_id});")
+        rc_to = start_pair_ready_check(u1_tok, u2_tok)
+        http_json(f"/pvp/ready-check/{rc_to}/respond", method="POST", data={"action": "accept"}, token=u1_tok, expected_status=200)
+        _psql(f"UPDATE pvp_ready_checks SET expires_at = NOW() - INTERVAL '2 seconds' WHERE id = '{rc_to}'::uuid;")
+        deadline = time.time() + 6.0
+        to_done = False
+        while time.time() < deadline:
+            st = _psql(f"SELECT status || ':' || user1_status || ':' || user2_status FROM pvp_ready_checks WHERE id = '{rc_to}'::uuid;")
+            if st.startswith("cancelled:"):
+                assert "timeout" in st, f"Expected timeout status, got {st}"
+                to_done = True
+                break
+            time.sleep(0.35)
+        assert to_done, f"Timed out waiting for watchdog to cancel ready check {rc_to}"
+        _psql(f"DELETE FROM pvp_queue_entries; UPDATE users SET pvp_queue_ban_until = NULL, pvp_ready_miss_count = 0 WHERE id IN ({u1_id}, {u2_id}, {u3_id});")
+        print_pass("Test 8 passed: 15s ready-check decline, linear daily penalty + 86400s cap + UTC+7 reset, priority requeue, and timeout")
+
+        # ------------------------------------------------------------------
+        # 9. Unified Rankings API, Profile Stats & Dedicated Admin Check-In / PvP Endpoints
+        # ------------------------------------------------------------------
+        r_ov = http_json("/rankings?tab=overall&page=1&limit=10", expected_status=200)
+        assert r_ov.get("tab") == "overall"
+        r_pvp = http_json("/rankings?tab=pvp&page=1&limit=10", expected_status=200)
+        assert r_pvp.get("tab") == "pvp" and all("win_rate" in row for row in r_pvp["data"])
+        r_stk = http_json("/rankings?tab=streak&page=1&limit=10", expected_status=200)
+        assert r_stk.get("tab") == "streak"
+        http_json("/leaderboard/streaks?page=1&limit=10", expected_status=200)
+        http_json("/rankings?tab=invalid", expected_status=400)
+
+        prof_u1 = http_json(f"/user/{u1_name}", expected_status=200)["data"]
+        assert "pvp_stats" in prof_u1 and "checkin_stats" in prof_u1
+        assert "recent_matches" in prof_u1["pvp_stats"] and len(prof_u1["pvp_stats"]["recent_matches"]) <= 5
+
+        # Non-admin 403 RBAC checks on all 6 new admin routes
+        http_json("/admin/checkin/overview", token=u1_tok, expected_status=403)
+        http_json("/admin/checkin/settings", method="PUT", data={"checkin_enabled": False}, token=u1_tok, expected_status=403)
+        http_json(f"/admin/checkin/users/{u1_id}/adjust", method="POST", data={"checkin_streak": 5}, token=u1_tok, expected_status=403)
+        http_json("/admin/pvp/overview", token=u1_tok, expected_status=403)
+        http_json(f"/admin/pvp/matches/{match6_id}/cancel", method="POST", data={}, token=u1_tok, expected_status=403)
+        http_json(f"/admin/pvp/users/{u1_id}/adjust", method="POST", data={"delta_points": 5}, token=u1_tok, expected_status=403)
+
+        # Admin Check-In overview + toggle disable + adjust streak
+        chk_ov = http_json("/admin/checkin/overview", token=admin_tok, expected_status=200)["data"]
+        assert "stats" in chk_ov and "recent_checkins" in chk_ov
+        http_json("/admin/checkin/settings", method="PUT", data={"checkin_enabled": False}, token=admin_tok, expected_status=200)
+        http_json("/checkin/claim", method="POST", data={}, token=u3_tok, expected_status=403)
+        http_json("/admin/checkin/settings", method="PUT", data={"checkin_enabled": True}, token=admin_tok, expected_status=200)
+        adj_c = http_json(
+            f"/admin/checkin/users/{u3_id}/adjust",
+            method="POST",
+            data={"checkin_streak": 9, "reset_today": False, "reason": "E2E test"},
+            token=admin_tok,
+            expected_status=200,
+        )["data"]
+        assert adj_c["checkin_streak"] == 9 and adj_c["checkin_best_streak"] >= 9
+
+        # Admin PvP overview + safe match cancel + clear queue ban / adjust points
+        cancel_mid = start_pair_match(u1_tok, u2_tok)
+        pvp_ov = http_json("/admin/pvp/overview", token=admin_tok, expected_status=200)["data"]
+        assert any(m["match_id"] == cancel_mid for m in pvp_ov["active_matches"])
+        canc = http_json(f"/admin/pvp/matches/{cancel_mid}/cancel", method="POST", data={"reason": "E2E cancel"}, token=admin_tok, expected_status=200)["data"]
+        assert canc["status"] == "cancelled" and canc["finish_reason"] == "admin_cancelled"
+
+        adj_p = http_json(
+            f"/admin/pvp/users/{u2_id}/adjust",
+            method="POST",
+            data={"delta_points": 12, "clear_queue_ban": True, "reset_ready_misses": True, "reason": "E2E unban"},
+            token=admin_tok,
+            expected_status=200,
+        )["data"]
+        assert adj_p["delta"] == 12 and adj_p["pvp_ready_miss_count"] == 0
+        print_pass("Test 9 passed: Unified rankings API, Profile stats, and Admin Check-In / PvP moderation endpoints")
 
     finally:
         # Restore original PvP settings
