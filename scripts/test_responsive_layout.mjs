@@ -1537,7 +1537,66 @@ async function main() {
       assert.equal(authContestCheck.isRightmostCol, true, 'Expected Progress column rightmost on /contest/:key');
     }
 
-    // Verify Guest omits Progress column & filter bar completely on /problems
+    // Verify Daily Check-In Card on / (authenticated & hides on claim) and /pvp Arena Hub layout
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/`,
+      wait: 'complete',
+    });
+    const checkinFlow = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="daily-checkin-card"]') || i >= 12) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        const cardBefore = Boolean(document.querySelector('[data-testid="daily-checkin-card"]'));
+        const claimBtn = document.querySelector('[data-testid="daily-checkin-claim-btn"]');
+        let cardAfter = cardBefore;
+        if (claimBtn) {
+          claimBtn.click();
+          for (let i = 0; i < 30; i++) {
+            await new Promise((r) => setTimeout(r, 150));
+            if (!document.querySelector('[data-testid="daily-checkin-card"]')) {
+              cardAfter = false;
+              break;
+            }
+          }
+        }
+        return { cardBefore, hadClaimBtn: Boolean(claimBtn), cardAfter };
+      })()`
+    );
+    if (checkinFlow.cardBefore) {
+      assert.equal(checkinFlow.hadClaimBtn, true, 'Expected Check-In claim button inside card');
+      assert.equal(checkinFlow.cardAfter, false, 'Expected Daily Check-In card to disappear smoothly after claim');
+    }
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/pvp`,
+      wait: 'complete',
+    });
+    const pvpHubCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="pvp-user-points"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        const ptsEl = document.querySelector('[data-testid="pvp-user-points"]');
+        const ptsVal = ptsEl ? parseInt(ptsEl.textContent || '0', 10) : -1;
+        return {
+          hasPts: Boolean(ptsEl),
+          ptsVal,
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })()`
+    );
+    assert.equal(pvpHubCheck.hasPts, true, 'Expected [data-testid="pvp-user-points"] on /pvp');
+    assert.ok(pvpHubCheck.ptsVal >= 10, `Expected PvP balance >= 10 after daily check-in, got ${pvpHubCheck.ptsVal}`);
+    assert.equal(pvpHubCheck.overflow, false, 'Expected zero horizontal overflow on /pvp');
+
+    // Verify Guest omits Progress column & filter bar completely on /problems and Daily Check-In on /
     await bidi.evalJs(ctx, `(() => { localStorage.removeItem('tyyoj_token'); return true; })()`);
     await bidi.send('browsingContext.navigate', {
       context: ctx,
@@ -1562,7 +1621,25 @@ async function main() {
     assert.equal(guestProblemsCheck.hasSortBtn, false, 'Guest must NOT render Progress column header on /problems');
     assert.equal(guestProblemsCheck.hasFilters, false, 'Guest must NOT render quick progress filters on /problems');
     assert.equal(guestProblemsCheck.hasProgressCells, false, 'Guest must NOT render ProblemProgressCell on /problems');
-    console.log('  [PASS] Rightmost Progress column, 4 filter pills, sort header, and guest hiding verified in headless Chromium.');
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/`,
+      wait: 'complete',
+    });
+    const guestHomeCheckin = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        await new Promise((r) => setTimeout(r, 400));
+        return {
+          hasCheckin: Boolean(document.querySelector('[data-testid="daily-checkin-card"]')),
+          hasFloatingPvp: Boolean(document.querySelector('[data-testid="active-pvp-floating-card"]')),
+        };
+      })()`
+    );
+    assert.equal(guestHomeCheckin.hasCheckin, false, 'Guest must NOT see Daily Check-In card on /');
+    assert.equal(guestHomeCheckin.hasFloatingPvp, false, 'Guest must NOT see active PvP floating card');
+    console.log('  [PASS] Rightmost Progress column, Daily Check-In hide-on-claim, /pvp hub, and guest hiding verified in headless Chromium.');
 
     assert.equal(
       bidi.consoleErrors.length,

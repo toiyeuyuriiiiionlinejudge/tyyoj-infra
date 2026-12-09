@@ -129,12 +129,13 @@ run_isolated_suites() {
     run_suite "42. Judge Auto-Start & Circuit Breaker" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_judge_autostart_circuit_breaker.py"
     run_suite "43. Problem Edit RBAC, Audit Log & Safe Revert" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_admin_audit_and_revert.py"
     run_suite "44. Problem Progress Column, Filters & Sort" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_problem_progress_column.py"
+    run_suite "45. PvP Arena & Daily Check-In Streak" python3 -W error::SyntaxWarning -W error::DeprecationWarning "$SCRIPT_DIR/test_pvp_and_checkin.py"
 }
 
 if [ "$ISOLATED_MODE" -eq 1 ]; then
     run_isolated_suites
     echo "=========================================================="
-    echo "  ALL 40 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
+    echo "  ALL 41 ISOLATED E2E SUITES PASSED (0 WARNINGS)!       "
     echo "=========================================================="
     exit 0
 fi
@@ -276,12 +277,12 @@ run_compact_step "4. Sandbox Isolation" "$SCRIPT_DIR/test_sandbox_isolation.sh"
 run_compact_step "Build release tyyoj-judge" bash -c 'cd "$1" && cargo build --release --quiet' _ "$PROJECT_DIR/tyyoj-judge"
 run_compact_step "Build release tyyoj-backend" bash -c 'cd "$1" && cargo build --release --quiet' _ "$PROJECT_DIR/tyyoj-backend"
 
-# Execute Suites 5-43 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
+# Execute Suites 5-45 inside isolated ephemeral test harness (DB: tyyoj_test, Redis DB 1, Port 17729)
 "$SCRIPT_DIR/run_isolated_tests.sh" "$0" --isolated-suites
 
-# 45. Consolidated SQLx Schema & Re-Baseline Migrations
-run_compact_step "45. Consolidated SQLx Migrations" "$SCRIPT_DIR/test_db_consolidated_migrations.sh"
+# 46. Consolidated SQLx Schema & Re-Baseline Migrations
+run_compact_step "46. Consolidated SQLx Migrations" "$SCRIPT_DIR/test_db_consolidated_migrations.sh"
 
 echo "=========================================================="
-echo "  ALL 45 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "
+echo "  ALL 46 TYYOJ SUITES & QUALITY GATES PASSED 100%!       "
 echo "=========================================================="

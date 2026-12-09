@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "16"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "17"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -200,6 +200,8 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 15 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=16 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 16 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=17 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 17 AND success = TRUE;")" "1"
     assert_eq "$label: profiles.rating default is 0" \
         "$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'rating';")" "0"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
@@ -305,6 +307,21 @@ verify_consolidated_schema_state() {
     for idx in idx_admin_audit_logs_created_at idx_admin_audit_logs_entity idx_admin_audit_logs_actor idx_admin_audit_logs_action idx_admin_audit_logs_audit_id; do
         assert_eq "$label: ${idx} exists" \
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'admin_audit_logs' AND indexname = '${idx}';")" "1"
+    done
+
+    for col in pvp_points pvp_wins pvp_losses pvp_draws checkin_streak checkin_best_streak last_checkin_date; do
+        assert_eq "$label: users.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = '${col}';")" "1"
+    done
+    for tbl in user_daily_checkins pvp_point_ledger pvp_queue_entries pvp_matches pvp_match_participants; do
+        assert_eq "$label: ${tbl} table exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '${tbl}';")" "1"
+    done
+    assert_eq "$label: submissions.pvp_match_id column exists" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submissions' AND column_name = 'pvp_match_id';")" "1"
+    for cfg in pvp_enabled pvp_1v1_stake_points pvp_1v1_draw_penalty_points pvp_1v1_duration_secs pvp_disconnect_grace_secs pvp_wrong_sub_penalty_secs daily_checkin_rewards; do
+        assert_eq "$label: misc_config.${cfg} seeded" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM misc_config WHERE key = '${cfg}';")" "1"
     done
 }
 
@@ -558,6 +575,37 @@ for idx in idx_admin_audit_logs_created_at idx_admin_audit_logs_entity idx_admin
     assert_eq "Test G: ${idx} restored" \
         "$(psql_val "$FRESH_DB_URL" "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'admin_audit_logs' AND indexname = '${idx}';")" "1"
 done
+
+# ------------------------------------------------------------------------------
+# Test H: Migration 017 PvP Arena & Daily Check-In Streak idempotent restoration
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test H] Migration 017 PvP Arena & Daily Check-In idempotent restoration..."
+psql "$FRESH_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM _sqlx_migrations WHERE version = 17;
+ALTER TABLE submissions DROP COLUMN IF EXISTS pvp_match_id;
+DROP TABLE IF EXISTS pvp_match_participants CASCADE;
+DROP TABLE IF EXISTS pvp_matches CASCADE;
+DROP TABLE IF EXISTS pvp_queue_entries CASCADE;
+DROP TABLE IF EXISTS pvp_point_ledger CASCADE;
+DROP TABLE IF EXISTS user_daily_checkins CASCADE;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS chk_users_pvp_points_non_negative;
+ALTER TABLE users
+    DROP COLUMN IF EXISTS pvp_points,
+    DROP COLUMN IF EXISTS pvp_wins,
+    DROP COLUMN IF EXISTS pvp_losses,
+    DROP COLUMN IF EXISTS pvp_draws,
+    DROP COLUMN IF EXISTS checkin_streak,
+    DROP COLUMN IF EXISTS checkin_best_streak,
+    DROP COLUMN IF EXISTS last_checkin_date;
+SQL
+
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$FRESH_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+verify_consolidated_schema_state "$FRESH_DB_URL" "Test H (Migration 017 restored)"
 
 echo ""
 echo "ALL CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS PASSED!"
