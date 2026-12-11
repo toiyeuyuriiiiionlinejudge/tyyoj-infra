@@ -167,7 +167,7 @@ verify_consolidated_schema_state() {
     echo "Verifying consolidated schema assertions for $label..."
 
     assert_eq "$label: _sqlx_migrations total rows" \
-        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "18"
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations;")" "19"
     assert_eq "$label: _sqlx_migrations version=1 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 1 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=2 success=true" \
@@ -204,6 +204,8 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 17 AND success = TRUE;")" "1"
     assert_eq "$label: _sqlx_migrations version=18 success=true" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 18 AND success = TRUE;")" "1"
+    assert_eq "$label: _sqlx_migrations version=19 success=true" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 19 AND success = TRUE;")" "1"
     assert_eq "$label: profiles.rating default is 0" \
         "$(psql_val "$db_url" "SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'rating';")" "0"
     assert_eq "$label: _sqlx_migrations checksum matches 001_consolidated_schema.sql" \
@@ -323,10 +325,28 @@ verify_consolidated_schema_state() {
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'pvp_queue_entries' AND column_name = 'priority_boost';")" "1"
     assert_eq "$label: submissions.pvp_match_id column exists" \
         "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'submissions' AND column_name = 'pvp_match_id';")" "1"
-    for cfg in pvp_enabled checkin_enabled pvp_1v1_stake_points pvp_1v1_draw_penalty_points pvp_1v1_duration_secs pvp_disconnect_grace_secs pvp_wrong_sub_penalty_secs pvp_ready_check_secs pvp_ready_penalty_base_secs pvp_ready_penalty_max_secs daily_checkin_rewards; do
+    for cfg in pvp_enabled checkin_enabled pvp_1v1_stake_points pvp_1v1_draw_penalty_points pvp_1v1_duration_secs pvp_disconnect_grace_secs pvp_wrong_sub_penalty_secs pvp_ready_check_secs pvp_ready_penalty_base_secs pvp_ready_penalty_max_secs daily_checkin_rewards verified_storage_quota_bytes smtp_verification_status chat_enabled chat_global_enabled chat_dm_enabled chat_org_enabled chat_pvp_enabled chat_contest_enabled chat_max_message_len chat_rate_limit_count chat_rate_limit_window_secs; do
         assert_eq "$label: misc_config.${cfg} seeded" \
             "$(psql_val "$db_url" "SELECT COUNT(*) FROM misc_config WHERE key = '${cfg}';")" "1"
     done
+    for col in is_verified verified_at verified_by_user_id verified_method storage_quota_bytes chat_allow_dm chat_muted_until chat_mute_reason; do
+        assert_eq "$label: users.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = '${col}';")" "1"
+    done
+    for col in owner_user_id source_context original_size_bytes size_bytes width height is_animated mime_type; do
+        assert_eq "$label: media_files.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'media_files' AND column_name = '${col}';")" "1"
+    done
+    for col in lock_external_chat contest_chat_mode; do
+        assert_eq "$label: contests.${col} column exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contests' AND column_name = '${col}';")" "1"
+    done
+    for tbl in chat_channels chat_channel_members chat_messages chat_message_reactions chat_user_blocks chat_mutes; do
+        assert_eq "$label: ${tbl} table exists" \
+            "$(psql_val "$db_url" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '${tbl}';")" "1"
+    done
+    assert_eq "$label: global:lobby channel seeded" \
+        "$(psql_val "$db_url" "SELECT COUNT(*) FROM chat_channels WHERE channel_key = 'global:lobby';")" "1"
 }
 
 echo "=========================================================="
@@ -636,6 +656,51 @@ env -u DATABASE_URL \
     "$BACKEND_BIN" --migrate-only
 
 verify_consolidated_schema_state "$FRESH_DB_URL" "Test I (Migration 018 restored)"
+
+# ------------------------------------------------------------------------------
+# Test J: Migration 019 Verified Role, Media Quota & 5-Channel Chat restoration
+# ------------------------------------------------------------------------------
+echo ""
+echo "[Test J] Migration 019 Verified Role, Media Quota & 5-Channel Chat idempotent restoration..."
+psql "$FRESH_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM _sqlx_migrations WHERE version = 19;
+DROP TABLE IF EXISTS chat_mutes CASCADE;
+DROP TABLE IF EXISTS chat_user_blocks CASCADE;
+DROP TABLE IF EXISTS chat_message_reactions CASCADE;
+DROP TABLE IF EXISTS chat_messages CASCADE;
+DROP TABLE IF EXISTS chat_channel_members CASCADE;
+DROP TABLE IF EXISTS chat_channels CASCADE;
+ALTER TABLE contests
+    DROP CONSTRAINT IF EXISTS chk_contests_chat_mode,
+    DROP COLUMN IF EXISTS lock_external_chat,
+    DROP COLUMN IF EXISTS contest_chat_mode;
+ALTER TABLE media_files
+    DROP CONSTRAINT IF EXISTS chk_media_files_source_context,
+    DROP COLUMN IF EXISTS owner_user_id,
+    DROP COLUMN IF EXISTS source_context,
+    DROP COLUMN IF EXISTS original_size_bytes,
+    DROP COLUMN IF EXISTS size_bytes,
+    DROP COLUMN IF EXISTS width,
+    DROP COLUMN IF EXISTS height,
+    DROP COLUMN IF EXISTS is_animated,
+    DROP COLUMN IF EXISTS mime_type;
+ALTER TABLE users
+    DROP COLUMN IF EXISTS is_verified,
+    DROP COLUMN IF EXISTS verified_at,
+    DROP COLUMN IF EXISTS verified_by_user_id,
+    DROP COLUMN IF EXISTS verified_method,
+    DROP COLUMN IF EXISTS storage_quota_bytes,
+    DROP COLUMN IF EXISTS chat_allow_dm,
+    DROP COLUMN IF EXISTS chat_muted_until,
+    DROP COLUMN IF EXISTS chat_mute_reason;
+SQL
+
+env -u DATABASE_URL \
+    TYYOJ_ENV="${TYYOJ_ENV:-test}" \
+    TYYOJ_DATABASE_URL="$FRESH_DB_URL" \
+    "$BACKEND_BIN" --migrate-only
+
+verify_consolidated_schema_state "$FRESH_DB_URL" "Test J (Migration 019 restored)"
 
 echo ""
 echo "ALL CONSOLIDATED SQLX MIGRATION & RE-BASELINE TESTS PASSED!"

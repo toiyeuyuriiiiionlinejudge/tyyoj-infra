@@ -200,7 +200,7 @@ def main() -> None:
     u1_name = f"pvp_a_{suf}"
     u2_name = f"pvp_b_{suf}"
     u3_name = f"pvp_c_{suf}"
-    pwd = f"PvpPass!{suf}"
+    pwd = f"PvpPass1!{suf}"
 
     register_temp_user(u1_name, pwd)
     register_temp_user(u2_name, pwd)

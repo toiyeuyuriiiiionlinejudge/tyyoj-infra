@@ -32,6 +32,8 @@ const ROUTES = [
   '/organizations',
   '/blog',
   '/blog/welcome-to-tyyoj',
+  '/chat',
+  '/media',
   '/settings',
   '/admin',
 ];
@@ -1701,6 +1703,106 @@ async function main() {
     assert.equal(pvpHubCheck.hasPts, true, 'Expected [data-testid="pvp-user-points"] on /pvp');
     assert.ok(pvpHubCheck.ptsVal >= 10, `Expected PvP balance >= 10 after daily check-in, got ${pvpHubCheck.ptsVal}`);
     assert.equal(pvpHubCheck.overflow, false, 'Expected zero horizontal overflow on /pvp');
+
+    // Verify Personal Media Vault (/media), Full Chat (/chat), Floating Chat Widget, & Admin Chat/Media
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/media`,
+      wait: 'complete',
+    });
+    const mediaVaultCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="vault-upload-btn"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return {
+          page: Boolean(document.querySelector('[data-testid="media-vault-page"]')),
+          upload: Boolean(document.querySelector('[data-testid="vault-upload-btn"]')),
+          smtpCard: Boolean(document.querySelector('[data-testid="smtp-in-development-card"]')),
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })()`
+    );
+    assert.equal(mediaVaultCheck.page, true, 'Expected [data-testid="media-vault-page"] on /media');
+    assert.equal(mediaVaultCheck.upload, true, 'Expected upload button on /media for verified/admin user');
+    assert.equal(mediaVaultCheck.smtpCard, true, 'Expected SMTP in-development card on /media');
+    assert.equal(mediaVaultCheck.overflow, false, 'Expected zero horizontal overflow on /media');
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/chat`,
+      wait: 'complete',
+    });
+    const fullChatCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="chat-message-input"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return {
+          panel: Boolean(document.querySelector('[data-testid="chat-full-panel"]')),
+          input: Boolean(document.querySelector('[data-testid="chat-message-input"]')),
+          widgetHiddenOnChat: !document.querySelector('[data-testid="floating-chat-toggle-btn"]'),
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })()`
+    );
+    assert.equal(fullChatCheck.panel, true, 'Expected full chat panel on /chat');
+    assert.equal(fullChatCheck.input, true, 'Expected message composer on /chat');
+    assert.equal(fullChatCheck.widgetHiddenOnChat, true, 'Floating widget must stay hidden on /chat');
+    assert.equal(fullChatCheck.overflow, false, 'Expected zero horizontal overflow on /chat');
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/problems`,
+      wait: 'complete',
+    });
+    const widgetCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="floating-chat-toggle-btn"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        const btn = document.querySelector('[data-testid="floating-chat-toggle-btn"]');
+        if (btn) btn.click();
+        await new Promise((r) => setTimeout(r, 250));
+        const win = document.querySelector('[data-testid="floating-chat-window"]');
+        const rect = win ? win.getBoundingClientRect() : null;
+        return {
+          hasBtn: Boolean(btn),
+          opened: Boolean(win),
+          withinViewport: Boolean(rect && rect.left >= 0 && rect.right <= window.innerWidth + 1 && rect.bottom <= window.innerHeight + 1),
+        };
+      })()`
+    );
+    assert.equal(widgetCheck.hasBtn, true, 'Expected FloatingChatWidget toggle button when logged in');
+    assert.equal(widgetCheck.opened, true, 'Expected FloatingChatWidget popup window on click');
+    assert.equal(widgetCheck.withinViewport, true, 'FloatingChatWidget must stay completely within viewport');
+
+    await bidi.send('browsingContext.navigate', {
+      context: ctx,
+      url: `${BASE_URL}/admin?tab=chat`,
+      wait: 'complete',
+    });
+    const adminChatCheck = await bidi.evalJs(
+      ctx,
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('[data-testid="admin-chat-panel"]')) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return {
+          found: Boolean(document.querySelector('[data-testid="admin-chat-panel"]')),
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })()`
+    );
+    assert.equal(adminChatCheck.found, true, 'Expected [data-testid="admin-chat-panel"] on /admin?tab=chat');
+    assert.equal(adminChatCheck.overflow, false, 'Expected zero horizontal overflow on /admin?tab=chat');
 
     // Verify Guest omits Progress column & filter bar completely on /problems and Daily Check-In on /
     await bidi.evalJs(ctx, `(() => { localStorage.removeItem('tyyoj_token'); return true; })()`);

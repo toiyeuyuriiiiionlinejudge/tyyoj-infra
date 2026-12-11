@@ -122,6 +122,7 @@ services:
       HOME: /tmp
       TYYOJ_PUBLIC_URL: ${TYYOJ_PUBLIC_URL:-http://localhost:7729}
       MEDIA_BASE_URL: ${MEDIA_BASE_URL:-http://localhost:7729}
+      TYYOJ_MEDIA_URL: http://tyyoj-media:8081
       TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime:3000/internal/broadcast
       TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET}
       IDE_RUNNER_URL: http://tyyoj-ide-runner:8090
@@ -281,6 +282,7 @@ services:
       TYYOJ_ENV: production
       TYYOJ_REDIS_URL: ${TYYOJ_REDIS_URL:-redis://redis:6379/0}
       CAMO_KEY: ${CAMO_KEY}
+      TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET}
     volumes:
       - media_data:/var/lib/tyyoj/media:ro,Z
     deploy:

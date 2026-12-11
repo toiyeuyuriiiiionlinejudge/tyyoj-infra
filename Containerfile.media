@@ -1,5 +1,6 @@
-# Image: tyyoj-media (Offline KaTeX SVG renderer and SSRF-hardened Camo proxy)
+# Image: tyyoj-media (Offline KaTeX SVG renderer, Camo proxy, and max-effort lossless WebP compressor)
 FROM docker.io/library/node:26-alpine
+RUN apk add --no-cache libwebp-tools
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev

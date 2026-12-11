@@ -85,6 +85,7 @@ services:
       CONTAINER_HOST: unix:///run/podman/podman.sock
       TYYOJ_PODMAN_BIN: ${TYYOJ_PODMAN_BIN:-podman}
       MEDIA_BASE_URL: ${MEDIA_BASE_URL:-http://localhost:7729}
+      TYYOJ_MEDIA_URL: http://tyyoj-media:8081
       TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime:3000/internal/broadcast
       TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET:-tyyoj-internal-realtime-secret}
       IDE_RUNNER_URL: http://tyyoj-ide-runner:8090
@@ -200,6 +201,7 @@ services:
       PORT: 8081
       TYYOJ_ENV: ${TYYOJ_ENV:-production}
       TYYOJ_REDIS_URL: redis://redis:6379/0
+      TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET:-tyyoj-internal-realtime-secret}
     ports:
       - "8081:8081"
     volumes:
