@@ -1,0 +1,17 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check production scripts
+        run: |
+          for script in scripts/*.sh; do bash -n "$script"; done
+          python3 scripts/test_prod_maintenance.py

@@ -1,0 +1,13 @@
+# Image: tyyoj-backup (Least-privilege daily PostgreSQL + volume backup daemon)
+# Strictly read-only mounts for all stateful app volumes; ZERO podman.sock access.
+FROM docker.io/library/postgres:17-alpine
+
+RUN apk add --no-cache bash coreutils tar tzdata zstd
+
+ENV TZ=Asia/Ho_Chi_Minh
+
+COPY scripts/backup_container_entrypoint.sh /usr/local/bin/tyyoj-backup-entrypoint
+RUN chmod 0755 /usr/local/bin/tyyoj-backup-entrypoint && \
+    ln -sf /usr/local/bin/tyyoj-backup-entrypoint /usr/local/bin/tyyoj-backup-now
+
+ENTRYPOINT ["/usr/local/bin/tyyoj-backup-entrypoint"]

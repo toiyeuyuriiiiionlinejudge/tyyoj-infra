@@ -1,0 +1,21 @@
+# Optional Podman Quadlet unit for managed Cloudflared Tunnel.
+# Note: Typically tyyoj-backend provisions & reconciles `tyyoj-cloudflared` dynamically
+# based on Admin -> Cloudflared Web UI settings stored in `cloudflared_config`.
+[Unit]
+Description=TYYOJ Cloudflare Tunnel (Podman Quadlet)
+After=tyyoj-nginx.service
+Wants=tyyoj-nginx.service
+
+[Container]
+ContainerName=tyyoj-cloudflared
+Image=docker.io/cloudflare/cloudflared:latest
+AutoUpdate=registry
+Exec=tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+Volume=tyyoj-cloudflared.volume:/etc/cloudflared:ro,Z
+Network=tyyoj.network
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=default.target

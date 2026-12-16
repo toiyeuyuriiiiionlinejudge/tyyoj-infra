@@ -1,0 +1,41 @@
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+!.env.production.example
+*.pem
+*.key
+*.log
+
+# Infra & container runtime
+.podman/
+pgdata/
+redisdata/
+media_root/
+static_root/
+camo_cache/
+
+# Build & Python artifacts
+/target/
+**/*.rs.bk
+node_modules/
+dist/
+dist-ssr/
+.cache/
+.vite/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+
+# Rendered local systemd units
+systemd/*.service
+podman/systemd/tyyoj-nginx.container
