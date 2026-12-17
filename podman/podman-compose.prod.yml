@@ -135,6 +135,8 @@ services:
       INITIAL_OWNER_EMAIL: ${INITIAL_OWNER_EMAIL:-owner@example.com}
       INITIAL_OWNER_PASSWORD: ${INITIAL_OWNER_PASSWORD}
       TYYOJ_FRONTEND_DIST_DIR: /srv/tyyoj/frontend/dist
+      TYYOJ_DEFAULT_MATH_ENGINE: ${TYYOJ_DEFAULT_MATH_ENGINE:-katex}
+      TYYOJ_MEDIA_MATH_ENGINE: ${TYYOJ_MEDIA_MATH_ENGINE:-mathjax}
     # Remote workers require an explicit private interface and an IP allowlist.
     # HTTP API port 8000 remains internal-only behind Nginx (:7729).
     ports:
@@ -287,6 +289,7 @@ services:
       TYYOJ_REDIS_URL: ${TYYOJ_REDIS_URL:-redis://redis:6379/0}
       CAMO_KEY: ${CAMO_KEY}
       TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET}
+      TYYOJ_MEDIA_MATH_ENGINE: ${TYYOJ_MEDIA_MATH_ENGINE:-mathjax}
     volumes:
       - media_data:/var/lib/tyyoj/media:ro,Z
     deploy:
