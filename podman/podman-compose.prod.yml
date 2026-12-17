@@ -135,6 +135,8 @@ services:
       INITIAL_OWNER_EMAIL: ${INITIAL_OWNER_EMAIL:-owner@example.com}
       INITIAL_OWNER_PASSWORD: ${INITIAL_OWNER_PASSWORD}
       TYYOJ_FRONTEND_DIST_DIR: /srv/tyyoj/frontend/dist
+      TYYOJ_NAVBAR_TITLE: ${TYYOJ_NAVBAR_TITLE:-${TYYOJ_SITE_SHORT_NAME:-TYYOJ}}
+      TYYOJ_NAVBAR_SUBTITLE: ${TYYOJ_NAVBAR_SUBTITLE-Online Judge}
       TYYOJ_DEFAULT_MATH_ENGINE: ${TYYOJ_DEFAULT_MATH_ENGINE:-katex}
       TYYOJ_MEDIA_MATH_ENGINE: ${TYYOJ_MEDIA_MATH_ENGINE:-mathjax}
     # Remote workers require an explicit private interface and an IP allowlist.

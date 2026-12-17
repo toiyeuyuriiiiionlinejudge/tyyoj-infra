@@ -7,6 +7,12 @@
 # background jobs) NEVER inherit the lock FD and cause stale exit-75 deadlocks.
 command -v flock >/dev/null || { echo "Install flock (util-linux) first" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "Install python3 first" >&2; exit 1; }
+
+# Allow nested scripts (e.g. update.sh -> deploy_*.sh) to reuse the active parent lock cleanly.
+if [[ "${TYYOJ_MAINTENANCE_LOCK_HELD:-0}" == "1" ]]; then
+  return 0 2>/dev/null || exit 0
+fi
+
 mkdir -p -- "$HOME/.cache/tyyoj"
 
 _tyyoj_lock_file="$HOME/.cache/tyyoj/podman-maintenance.lock"
@@ -110,9 +116,11 @@ elif [[ "$_tyyoj_lock_rc" -ne 0 ]] || ! [[ "$_tyyoj_lock_holder_pid" =~ ^[0-9]+$
   echo "Failed to acquire Podman maintenance lock (rc=$_tyyoj_lock_rc)." >&2
   exit 1
 fi
+export TYYOJ_MAINTENANCE_LOCK_HELD=1
 
 _tyyoj_release_maintenance_lock() {
   local rc=$?
+  unset TYYOJ_MAINTENANCE_LOCK_HELD || true
   if [[ -n "${_tyyoj_lock_holder_pid:-}" ]]; then
     kill -TERM "$_tyyoj_lock_holder_pid" 2>/dev/null || true
     # Wait briefly for holder to exit and release flock synchronously before shell returns.
