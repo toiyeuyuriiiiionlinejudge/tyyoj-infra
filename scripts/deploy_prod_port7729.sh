@@ -315,7 +315,7 @@ if [[ "$SKIP_MIGRATE" -eq 1 ]]; then
   echo "[ok] --skip-migrate specified: skipping SQLx migrations and baseline seed"
 else
   echo "Running PostgreSQL migrations..."
-  _run_quietable "SQLx production migrations" podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-deps tyyoj-backend /app/tyyoj-backend --migrate-only
+  _run_quietable "SQLx production migrations" podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-deps -T tyyoj-backend /app/tyyoj-backend --migrate-only </dev/null
   echo "[ok] Migrations complete"
 
   # Strictly one-time .env owner bootstrap check: required ONLY on a brand-new uninitialized DB
@@ -334,7 +334,7 @@ else
   fi
 
   echo "Seeding production owner account & baseline languages (one-time owner bootstrap)..."
-  _run_quietable "Production baseline seed" podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-deps tyyoj-backend /app/tyyoj-backend --seed-only
+  _run_quietable "Production baseline seed" podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml run --rm --no-deps -T tyyoj-backend /app/tyyoj-backend --seed-only </dev/null
   echo "[ok] Production seed complete"
 fi
 
