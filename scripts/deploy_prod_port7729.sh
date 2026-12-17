@@ -242,7 +242,16 @@ if podman container exists tyyoj-nginx-prod 2>/dev/null; then
 fi
 export CLOUDFLARED_NETWORK="${CLOUDFLARED_NETWORK:-${DETECTED_CF_NET:-tyyoj-net-prod}}"
 export TYYOJ_CLOUDFLARED_NETWORK="${TYYOJ_CLOUDFLARED_NETWORK:-$CLOUDFLARED_NETWORK}"
-echo "[ok] $CLOUDFLARED_NETWORK network ready"
+export TYYOJ_IDE_NETWORK="${TYYOJ_IDE_NETWORK:-tyyoj-ide-net}"
+export TYYOJ_PROD_NETWORK="${TYYOJ_PROD_NETWORK:-tyyoj-net-prod}"
+export TYYOJ_JUDGE_IMAGE="${TYYOJ_JUDGE_IMAGE:-localhost/tyyoj-judge:latest}"
+export TYYOJ_IDE_RUNNER_IMAGE="${TYYOJ_IDE_RUNNER_IMAGE:-localhost/tyyoj-ide-runner:latest}"
+export TYYOJ_HTTP_BIND="${TYYOJ_HTTP_BIND:-127.0.0.1}"
+export TYYOJ_HTTP_PORT="${TYYOJ_HTTP_PORT:-7729}"
+export TYYOJ_BRIDGE_BIND="${TYYOJ_BRIDGE_BIND:-127.0.0.1}"
+export TYYOJ_BRIDGE_PORT="${TYYOJ_BRIDGE_PORT:-9999}"
+export REDIS_PASSWORD="${REDIS_PASSWORD:-${TYYOJ_REDIS_PASSWORD:-}}"
+echo "[ok] $CLOUDFLARED_NETWORK + $TYYOJ_IDE_NETWORK networks ready"
 
 for vol in pg_data redis_data problems_data media_data avatars_data cloudflared_data; do
   podman volume exists "tyyoj_${vol}" 2>/dev/null || podman volume create "tyyoj_${vol}" >/dev/null
