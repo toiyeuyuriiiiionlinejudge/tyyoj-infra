@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Stop ingress and workers before the API, keeping storage available until last.
-prod_apps=(tyyoj-nginx-prod tyyoj-backup-prod tyyoj-judge-prod tyyoj-backend-prod tyyoj-ide-runner-prod
+# Core production application containers (managed Judges and IDE Runners are reconciled separately).
+prod_apps=(tyyoj-nginx-prod tyyoj-backup-prod tyyoj-backend-prod
            tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod)
 
 stop_prod_apps() {

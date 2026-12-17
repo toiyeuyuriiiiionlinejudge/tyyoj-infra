@@ -127,8 +127,11 @@ services:
       TYYOJ_MEDIA_URL: http://tyyoj-media:8081
       TYYOJ_REALTIME_INTERNAL_URL: http://tyyoj-realtime:3000/internal/broadcast
       TYYOJ_INTERNAL_BROADCAST_SECRET: ${TYYOJ_INTERNAL_BROADCAST_SECRET}
-      IDE_RUNNER_URL: http://tyyoj-ide-runner:8090
       IDE_RUNNER_SECRET: ${IDE_RUNNER_SECRET}
+      TYYOJ_JUDGE_IMAGE: ${TYYOJ_JUDGE_IMAGE:-localhost/tyyoj-judge:latest}
+      TYYOJ_IDE_RUNNER_IMAGE: ${TYYOJ_IDE_RUNNER_IMAGE:-localhost/tyyoj-ide-runner:latest}
+      TYYOJ_IDE_NETWORK: ${TYYOJ_IDE_NETWORK:-tyyoj-ide-net}
+      TYYOJ_PROD_NETWORK: ${TYYOJ_PROD_NETWORK:-tyyoj-net-prod}
       TYYOJ_SESSION_SECRET: ${TYYOJ_SESSION_SECRET}
       TYYOJ_CLOUDFLARED_ENCRYPTION_KEY: ${TYYOJ_CLOUDFLARED_ENCRYPTION_KEY}
       INITIAL_OWNER_USERNAME: ${INITIAL_OWNER_USERNAME:-owner}
@@ -164,6 +167,7 @@ services:
           - tyyoj-backend-ide
 
   tyyoj-ide-runner:
+    profiles: ["image-build"]
     image: localhost/tyyoj-ide-runner:latest
     build:
       context: ../../
@@ -197,6 +201,7 @@ services:
           - tyyoj-ide-runner
 
   tyyoj-judge:
+    profiles: ["image-build"]
     image: localhost/tyyoj-judge:latest
     build:
       context: ../../

@@ -80,10 +80,15 @@ if command -v podman >/dev/null 2>&1; then
 
   while IFS= read -r orphan_j; do
     [[ -n "$orphan_j" ]] || continue
-    echo "Removing orphan judge container: $orphan_j"
+    echo "Removing managed worker container: $orphan_j"
     podman stop --ignore --time 15 "$orphan_j" >/dev/null 2>&1 || true
     podman rm -f --ignore "$orphan_j" >/dev/null 2>&1 || true
-  done < <(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^tyyoj-judge-' || true)
+  done < <(
+    {
+      podman ps -a --filter "label=tyyoj.managed=true" --format '{{.Names}}' 2>/dev/null || true
+      podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^tyyoj-(judge|ide-runner)-' || true
+    } | sort -u
+  )
 
   # 3. Remove all 6 named prod volumes
   prod_volumes=(

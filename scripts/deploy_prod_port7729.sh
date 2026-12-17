@@ -176,7 +176,6 @@ PYEOF
   export IDE_RUNNER_SECRET="$GENERATED_IDE_SECRET"
   echo "[ok] Generated missing IDE_RUNNER_SECRET in $ENV_FILE"
 fi
-export IDE_RUNNER_URL="${IDE_RUNNER_URL:-http://tyyoj-ide-runner:8090}"
 
 # Validate non-empty INITIAL_OWNER_* early if provided; unbootstrapped DB check runs below before --seed-only
 if [[ -n "${INITIAL_OWNER_PASSWORD:-}" ]]; then
@@ -338,12 +337,8 @@ else
   echo "[ok] Production seed complete"
 fi
 
-# Start full production stack
-echo "Removing stale orphan judge containers (if any) and recreating application containers..."
-for ORPHAN_J in $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^tyyoj-judge-tyyoj-judge-' || true); do
-  podman stop --ignore --time 30 "$ORPHAN_J"
-  podman rm --ignore "$ORPHAN_J"
-done
+# Start core production stack (preserving all managed 1-to-1 Judge & IDE Runner containers)
+echo "Recreating core application containers..."
 stop_prod_apps
 if [[ -d "$FRONTEND_DIR/dist" ]]; then mv "$FRONTEND_DIR/dist" "$bundle_stage/previous"; fi
 mv "$bundle_stage/dist" "$FRONTEND_DIR/dist"
@@ -351,10 +346,10 @@ for APP_C in "${prod_apps[@]}"; do
   podman rm --ignore "$APP_C"
 done
 podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build --no-deps \
-  tyyoj-ide-runner tyyoj-backend tyyoj-judge tyyoj-realtime tyyoj-media tyyoj-docs tyyoj-backup nginx
+  tyyoj-backend tyyoj-realtime tyyoj-media tyyoj-docs tyyoj-backup nginx
 check_prod_ports
 
-# Wait for Nginx/Backend health & online judge on Port 7729
+# Wait for Nginx/Backend health on Port 7729 (0-judge / 0-runner initial state is healthy)
 echo "Waiting for health check at $(prod_http_url)/api/v2/health..."
 for i in $(seq 1 90); do
   health_body="$(curl -sf "$(prod_http_url)/api/v2/health" 2>/dev/null || true)"
@@ -369,29 +364,46 @@ ok = (
     and data.get("environment") == "production"
     and data.get("database") == "up"
     and data.get("redis") == "up"
-    and data.get("ide_runner") == "up"
-    and int(data.get("online_judges", 0)) >= 1
 )
 sys.exit(0 if ok else 1)
 PYEOF
   then
-    echo "[ok] TYYOJ production stack & judge healthy after ${i}s"
+    echo "[ok] TYYOJ core production stack healthy after ${i}s"
     break
   fi
   if [[ $i -eq 90 ]]; then
-    echo "ERROR: TYYOJ stack did not become healthy with online_judges >= 1 within 90s"
+    echo "ERROR: TYYOJ stack did not become healthy within 90s"
     curl -s "$(prod_http_url)/api/v2/health" || true
     echo ""
     podman logs tyyoj-backend-prod 2>/dev/null | tail -30 || true
-    podman logs tyyoj-judge-prod 2>/dev/null | tail -30 || true
     podman logs tyyoj-nginx-prod 2>/dev/null | tail -30 || true
     exit 1
   fi
   sleep 1
 done
 
-# Ensure restart policies, optional Cloudflared sync & autostart status
-for c in tyyoj-postgres-prod tyyoj-redis-prod tyyoj-ide-runner-prod tyyoj-backend-prod tyyoj-judge-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-backup-prod tyyoj-nginx-prod; do
+# Give backend startup reconciler time to reconnect configured Judges & IDE Runners if present
+for w in $(seq 1 25); do
+  hb="$(curl -sf "$(prod_http_url)/api/v2/health" 2>/dev/null || true)"
+  if [[ -n "$hb" ]] && python3 - "$hb" <<'PYEOF'
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+need_j = int(d.get("configured_judges", 0)) > 0 and int(d.get("online_judges", 0)) == 0
+need_r = int(d.get("configured_ide_runners", 0)) > 0 and int(d.get("online_ide_runners", 0)) == 0
+sys.exit(1 if (need_j or need_r) else 0)
+PYEOF
+  then
+    echo "[ok] Managed workers reconciled: $(printf '%s' "$hb")"
+    break
+  fi
+  sleep 1
+done
+
+# Ensure restart policies on core infrastructure, optional Cloudflared sync & autostart status
+for c in tyyoj-postgres-prod tyyoj-redis-prod tyyoj-backend-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-backup-prod tyyoj-nginx-prod; do
   podman update --restart=unless-stopped "$c" >/dev/null 2>&1 || true
 done
 

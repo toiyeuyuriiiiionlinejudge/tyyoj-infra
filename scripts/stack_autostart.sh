@@ -166,7 +166,6 @@ PYEOF
   wait_for_podman_ready
   podman network exists tyyoj-net-prod 2>/dev/null || podman network create tyyoj-net-prod >/dev/null
   podman network exists tyyoj-ide-net 2>/dev/null || podman network create --internal tyyoj-ide-net >/dev/null
-  export IDE_RUNNER_URL="${IDE_RUNNER_URL:-http://tyyoj-ide-runner:8090}"
   export CLOUDFLARED_NETWORK="${CLOUDFLARED_NETWORK:-tyyoj-net-prod}"
   export TYYOJ_CLOUDFLARED_NETWORK="${TYYOJ_CLOUDFLARED_NETWORK:-$CLOUDFLARED_NETWORK}"
   for vol in pg_data redis_data problems_data media_data avatars_data cloudflared_data; do
@@ -199,17 +198,14 @@ PYEOF
     "SELECT CASE WHEN EXISTS(SELECT 1 FROM misc_config WHERE key='initial_owner_bootstrapped' AND value='true') OR EXISTS(SELECT 1 FROM users WHERE admin_tier='owner') THEN '1' ELSE '0' END;" 2>/dev/null || echo '0')"
   log "Owner bootstrap lock state: $owner_locked (never overwritten on reboot)."
 
-  log "Stage 2: Starting ide-runner, backend, realtime, media, docs, backup..."
-  podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build tyyoj-ide-runner tyyoj-backend tyyoj-realtime tyyoj-media tyyoj-docs tyyoj-backup
-  sleep 2
-  log "Stage 2b: Starting judge worker..."
-  podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build tyyoj-judge
+  log "Stage 2: Starting core services (backend reconciles managed Judges and IDE Runners)..."
+  podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build tyyoj-backend tyyoj-realtime tyyoj-media tyyoj-docs tyyoj-backup
 
   log "Stage 3: Starting Nginx (:7729)..."
   podman-compose --env-file "$ENV_FILE" -f podman-compose.prod.yml up -d --no-build nginx
   check_prod_ports
 
-  for c in tyyoj-postgres-prod tyyoj-redis-prod tyyoj-ide-runner-prod tyyoj-backend-prod tyyoj-judge-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-backup-prod tyyoj-nginx-prod; do
+  for c in tyyoj-postgres-prod tyyoj-redis-prod tyyoj-backend-prod tyyoj-realtime-prod tyyoj-media-prod tyyoj-docs-prod tyyoj-backup-prod tyyoj-nginx-prod; do
     podman update --restart=unless-stopped "$c" >/dev/null 2>&1 || true
   done
 
