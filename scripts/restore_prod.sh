@@ -104,9 +104,22 @@ INFRA_DIR="${TYYOJ_INFRA_DIR:-${TYYOJ_ROOT:+$TYYOJ_ROOT/tyyoj-infra}}"
 INFRA_DIR="${INFRA_DIR:-$SCRIPT_DIR/..}"
 cd -- "$INFRA_DIR/podman"
 ENV_FILE="$(realpath -e ../.env.production)"
-set -a
-source "$ENV_FILE"
-set +a
+eval "$(python3 - "$ENV_FILE" <<'PYEOF'
+import pathlib, re, shlex, sys
+for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+    s = line.strip()
+    if not s or s.startswith("#") or "=" not in s:
+        continue
+    k, v = s.split("=", 1)
+    k = k.strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+        continue
+    v = v.strip()
+    if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+        v = v[1:-1]
+    print(f"export {k}={shlex.quote(v)}")
+PYEOF
+)"
 [[ "${TYYOJ_ENV:-}" == production ]] || { echo "Expected production environment" >&2; exit 1; }
 # Compose reads PODMAN_SOCK. Keep recovery on the socket configured at deploy time.
 if (( EUID == 0 )); then
