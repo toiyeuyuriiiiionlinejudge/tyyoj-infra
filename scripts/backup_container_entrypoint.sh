@@ -106,12 +106,18 @@ run_backup() {
   done
 }
 
-seconds_until_next_0300() {
-  local now_epoch target_epoch
+SCHEDULE_HOUR="${TYYOJ_BACKUP_SCHEDULE_HOUR:-3}"
+SCHEDULE_MINUTE="${TYYOJ_BACKUP_SCHEDULE_MINUTE:-0}"
+
+seconds_until_next_schedule() {
+  [[ "$SCHEDULE_HOUR" =~ ^[0-9]+$ ]] && (( SCHEDULE_HOUR >= 0 && SCHEDULE_HOUR <= 23 )) || SCHEDULE_HOUR=3
+  [[ "$SCHEDULE_MINUTE" =~ ^[0-9]+$ ]] && (( SCHEDULE_MINUTE >= 0 && SCHEDULE_MINUTE <= 59 )) || SCHEDULE_MINUTE=0
+  local hh_mm now_epoch target_epoch
+  printf -v hh_mm '%02d:%02d:00' "$SCHEDULE_HOUR" "$SCHEDULE_MINUTE"
   now_epoch="$(date +%s)"
-  target_epoch="$(date -d 'today 03:00:00' +%s)"
+  target_epoch="$(date -d "today ${hh_mm}" +%s)"
   if [[ "$target_epoch" -le "$now_epoch" ]]; then
-    target_epoch="$(date -d 'tomorrow 03:00:00' +%s)"
+    target_epoch="$(date -d "tomorrow ${hh_mm}" +%s)"
   fi
   echo $(( target_epoch - now_epoch ))
 }
@@ -133,7 +139,8 @@ _handle_term() {
 }
 trap _handle_term TERM INT
 
-log "Backup daemon started (TZ=$TZ, schedule=03:00 daily, retention=${RETENTION_DAYS}d, dest=$BACKUP_BASE)"
+printf -v _sched_fmt '%02d:%02d' "$SCHEDULE_HOUR" "$SCHEDULE_MINUTE"
+log "Backup daemon started (TZ=$TZ, schedule=${_sched_fmt} daily, retention=${RETENTION_DAYS}d, dest=$BACKUP_BASE)"
 case "${BACKUP_ON_START:-false}" in
   true|TRUE|1|yes|YES)
     run_backup || log "WARNING: initial BACKUP_ON_START backup failed"
@@ -141,14 +148,14 @@ case "${BACKUP_ON_START:-false}" in
 esac
 
 while [[ "$_stop_daemon" -eq 0 ]]; do
-  wait_secs="$(seconds_until_next_0300)"
-  log "Next scheduled backup in ${wait_secs}s (at 03:00 $TZ)"
+  wait_secs="$(seconds_until_next_schedule)"
+  log "Next scheduled backup in ${wait_secs}s (at ${_sched_fmt} $TZ)"
   sleep "$wait_secs" &
   _sleep_pid=$!
   wait "$_sleep_pid" 2>/dev/null || true
   _sleep_pid=""
   [[ "$_stop_daemon" -eq 0 ]] || break
-  run_backup || log "ERROR: scheduled backup failed; will retry at next 03:00 $TZ"
+  run_backup || log "ERROR: scheduled backup failed; will retry at next ${_sched_fmt} $TZ"
 done
 
 log "Backup daemon exiting cleanly."

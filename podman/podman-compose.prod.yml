@@ -84,6 +84,8 @@ services:
       context: ../../
       dockerfile: tyyoj-infra/podman/Containerfile.backend
     container_name: tyyoj-backend-prod
+    env_file:
+      - ../.env.production
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -132,11 +134,13 @@ services:
       INITIAL_OWNER_USERNAME: ${INITIAL_OWNER_USERNAME:-owner}
       INITIAL_OWNER_EMAIL: ${INITIAL_OWNER_EMAIL:-owner@example.com}
       INITIAL_OWNER_PASSWORD: ${INITIAL_OWNER_PASSWORD}
+      TYYOJ_FRONTEND_DIST_DIR: /srv/tyyoj/frontend/dist
     # Remote workers require an explicit private interface and an IP allowlist.
     # HTTP API port 8000 remains internal-only behind Nginx (:7729).
     ports:
-      - "${TYYOJ_BRIDGE_BIND:-127.0.0.1}:9999:9999"
+      - "${TYYOJ_BRIDGE_BIND:-127.0.0.1}:${TYYOJ_BRIDGE_PORT:-9999}:9999"
     volumes:
+      - ../../tyyoj-frontend/dist:/srv/tyyoj/frontend/dist:ro,Z
       - problems_data:/var/problems:Z
       - media_data:/var/lib/tyyoj/media:Z
       - avatars_data:/var/lib/tyyoj/media/avatars:Z
@@ -349,7 +353,7 @@ services:
       - tyyoj-media
       - tyyoj-docs
     ports:
-      - "${TYYOJ_HTTP_BIND:-127.0.0.1}:7729:7729"
+      - "${TYYOJ_HTTP_BIND:-127.0.0.1}:${TYYOJ_HTTP_PORT:-7729}:7729"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro,Z
       - ../../tyyoj-frontend/dist:/srv/tyyoj/frontend/dist:ro,Z
@@ -390,12 +394,14 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      TZ: Asia/Ho_Chi_Minh
+      TZ: ${TZ:-Asia/Ho_Chi_Minh}
       PGHOST: postgres
       PGPORT: 5432
       PGUSER: tyyoj
       PGDATABASE: tyyoj
       TYYOJ_PG_PASSWORD: ${TYYOJ_PG_PASSWORD}
+      TYYOJ_BACKUP_SCHEDULE_HOUR: ${TYYOJ_BACKUP_SCHEDULE_HOUR:-3}
+      TYYOJ_BACKUP_SCHEDULE_MINUTE: ${TYYOJ_BACKUP_SCHEDULE_MINUTE:-0}
       TYYOJ_BACKUP_RETENTION_DAYS: ${TYYOJ_BACKUP_RETENTION_DAYS:-7}
       BACKUP_ON_START: ${BACKUP_ON_START:-false}
     volumes:

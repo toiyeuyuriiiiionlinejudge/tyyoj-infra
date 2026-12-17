@@ -93,6 +93,30 @@ set -a
 source "$ENV_FILE"
 set +a
 
+# Support canonical aliases from .env.production alongside legacy names.
+export REDIS_PASSWORD="${REDIS_PASSWORD:-${TYYOJ_REDIS_PASSWORD:-}}"
+export TYYOJ_REDIS_PASSWORD="${TYYOJ_REDIS_PASSWORD:-${REDIS_PASSWORD:-}}"
+export TYYOJ_SESSION_SECRET="${TYYOJ_SESSION_SECRET:-${TYYOJ_JWT_SECRET:-}}"
+export TYYOJ_BRIDGE_AUTH_KEY="${TYYOJ_BRIDGE_AUTH_KEY:-${TYYOJ_BRIDGE_SECRET:-}}"
+export CAMO_KEY="${CAMO_KEY:-${TYYOJ_CAMO_KEY:-}}"
+export INITIAL_OWNER_USERNAME="${INITIAL_OWNER_USERNAME:-${TYYOJ_OWNER_USERNAME:-}}"
+export INITIAL_OWNER_EMAIL="${INITIAL_OWNER_EMAIL:-${TYYOJ_OWNER_EMAIL:-}}"
+export INITIAL_OWNER_PASSWORD="${INITIAL_OWNER_PASSWORD:-${TYYOJ_OWNER_PASSWORD:-}}"
+if [[ -z "${TYYOJ_PUBLIC_BASE_URL:-}" && -n "${TYYOJ_PUBLIC_DOMAIN:-}" ]]; then
+  _scheme="${TYYOJ_PUBLIC_SCHEME:-}"
+  if [[ -z "$_scheme" ]]; then
+    case "${TYYOJ_PUBLIC_DOMAIN}" in
+      localhost|localhost:*|127.0.0.1|127.0.0.1:*) _scheme="http" ;;
+      *) _scheme="https" ;;
+    esac
+  fi
+  export TYYOJ_PUBLIC_BASE_URL="${_scheme}://${TYYOJ_PUBLIC_DOMAIN}"
+fi
+if [[ -n "${TYYOJ_PUBLIC_BASE_URL:-}" ]]; then
+  export TYYOJ_PUBLIC_URL="${TYYOJ_PUBLIC_URL:-$TYYOJ_PUBLIC_BASE_URL}"
+  export MEDIA_BASE_URL="${MEDIA_BASE_URL:-$TYYOJ_PUBLIC_BASE_URL}"
+fi
+
 if [[ "${TYYOJ_ENV:-}" != "production" ]]; then
   echo "ERROR: TYYOJ_ENV must be 'production' in .env.production (got: '${TYYOJ_ENV:-unset}')."
   echo "       This script only runs against production data."
@@ -272,7 +296,8 @@ if ! podman exec -e PGPASSWORD="$TYYOJ_PG_PASSWORD" tyyoj-postgres-prod \
 fi
 echo "[ok] PostgreSQL role password synced and TCP scram-sha-256 auth verified"
 
-# Run migrations & production-only initial owner/language seed
+mkdir -p -- "$FRONTEND_DIR/dist"
+# Run migrations & initial owner/language seed
 source "$SCRIPT_DIR/prod_containers.sh"
 if [[ "$SKIP_MIGRATE" -eq 1 ]]; then
   echo "[ok] --skip-migrate specified: skipping SQLx migrations and baseline seed"
